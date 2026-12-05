@@ -13,6 +13,23 @@ import {
   createDefaultSkillRecord,
   ensureSkillRecord,
 } from './defaultMapFactory.js';
+import { appendWeaponMountSection } from './weaponMountForm.js';
+import { FIRE_SYNC } from './weaponMounts.js';
+
+function humanizeArtLabel(raw) {
+  const s = String(raw || '')
+    .replace(/^(Weapon_|Block_|Asset_|Item_|Icon_)/i, '')
+    .replace(/_/g, ' ')
+    .trim();
+  return s;
+}
+
+function defaultRecordLabel(record, category) {
+  const fromArt = humanizeArtLabel(record && record.artId);
+  if (fromArt) return fromArt;
+  if (category && record && record.id) return category + ' ' + record.id;
+  return (record && record.id) || category || '';
+}
 
 const DEFAULT_WEAPON_GROUP = 'Weapon_Colt_1911';
 const HOLD_STYLES = ['hold_Gun', 'hold_Gun_2'];
@@ -59,19 +76,24 @@ export function shownWeaponModel(record) {
   return null;
 }
 
-/** Write cosmetics/default into artId once so the form field is the source of truth. */
+/** Write cosmetics/default into artId / iconId once so form fields are source of truth. */
 export function ensureWeaponArtId(record) {
   if (!record) return;
+  const fromCosmetics = weaponArtSpec(record.id);
   if (typeof record.artId === 'string' && record.artId) {
     record.model = record.artId;
-    return;
+  } else {
+    const fromModel =
+      typeof record.model === 'string' && record.model ? record.model : '';
+    const group = fromModel || (fromCosmetics && fromCosmetics.group) || '';
+    if (group) {
+      record.artId = group;
+      record.model = group;
+    }
   }
-  const fromModel = typeof record.model === 'string' && record.model ? record.model : '';
-  const fromCosmetics = weaponArtSpec(record.id);
-  const group = fromModel || (fromCosmetics && fromCosmetics.group) || '';
-  if (group) {
-    record.artId = group;
-    record.model = group;
+  if (!(typeof record.iconId === 'string' && record.iconId.trim())) {
+    const icon = (fromCosmetics && fromCosmetics.icon) || '';
+    if (icon) record.iconId = icon;
   }
 }
 
@@ -94,7 +116,15 @@ export function weaponPreviewSpec(record) {
   };
 }
 
-const WEAPON_IDENTITY = ['id', 'label', 'color', 'artId', 'bulletArtId', 'previewHost'];
+const WEAPON_IDENTITY = [
+  'id',
+  'label',
+  'color',
+  'artId',
+  'iconId',
+  'bulletArtId',
+  'previewHost',
+];
 const WEAPON_IDENTITY_TURRET = WEAPON_IDENTITY.concat(['shotFrameArtId']);
 const WEAPON_BALLISTICS = [
   'baseDamage', 'cooldownSec', 'spreadDeg', 'maxDistancePath', 'aiFireRangePath',
@@ -123,7 +153,7 @@ const PLACEABLE_CORE = [
 ];
 
 const TURRET_RECORD = PLACEABLE_CORE.concat([
-  'weaponId', 'detectRadius', 'infiniteAmmo',
+  'weaponId', 'detectRadius', 'infiniteAmmo', 'fireSyncMode',
 ]);
 
 const WEAR_CORE = ['id', 'label', 'color', 'maxStack', 'artId', 'markerColor'];
@@ -141,20 +171,24 @@ const ITEM_FIELDS = {
   Turret: TURRET_RECORD.slice(),
   Generator: PLACEABLE_CORE.concat(['generatorList']),
   Factory: PLACEABLE_CORE.slice(),
-  Base: PLACEABLE_CORE.concat(['weaponId', 'detectRadius', 'generatorList']),
-  Weapon: ['id', 'label', 'color', 'weaponId', 'maxStack'],
+  Base: PLACEABLE_CORE.concat([
+    'weaponId', 'detectRadius', 'infiniteAmmo', 'fireSyncMode', 'generatorList',
+  ]),
+  Weapon: ['id', 'label', 'color', 'weaponId', 'iconId', 'maxStack'],
   Resource: ['id', 'label', 'color', 'maxStack'],
   Tool: ['id', 'label', 'color', 'toolTier', 'maxStack', 'harvestDamage', 'structureDamage', 'repairAmount', 'meleeRole', 'activeDurationSec', 'cooldownSec'],
   Vest: VEST_HELMET_FIELDS.slice(),
   Helmet: VEST_HELMET_FIELDS.slice(),
   Shield: SHIELD_FIELDS.slice(),
   'Shield Energy': SHIELD_FIELDS.slice(),
-  Backpack: ['id', 'label', 'color', 'maxStack', 'backpackTier', 'backpackBonusSlots'],
+  /** Authoring surface: art only — tier/slots stay in data, not nested form fields. */
+  Backpack: ['artId'],
   /** Vehicle mirrors unit armor contract: maxHp + armorType + resistPercent (panel). */
   Vehicle: [
     'id', 'label', 'color', 'artId', 'maxHp', 'armorType', 'speed', 'speedBase',
     'speedMax', 'accel', 'brake', 'turnRateRadPerSec', 'weaponId',
-    'detectRadius', 'mobilityHpRatio', 'mobilityRepairChance', 'brokenClearSec',
+    'detectRadius', 'infiniteAmmo', 'fireSyncMode',
+    'mobilityHpRatio', 'mobilityRepairChance', 'brokenClearSec',
     'ramSpeedMin', 'ramDamage', 'driverProtection', 'startUnitDriven',
   ],
 };
@@ -223,7 +257,7 @@ function applyWeapon(record, category) {
   else record.beamDurationSec = 0;
   record.reloadType = reloadTypeForCategory(category);
   ensure(record, WEAPON_COMMON.concat(WEAPON_EXTRA[category] || WEAPON_EXTRA.Normal), {
-    label: record.id || '',
+    label: '',
     color: '#6b9fbf',
     baseDamage: 10,
     cooldownSec: 0.5,
@@ -247,11 +281,15 @@ function applyWeapon(record, category) {
     burstIntervalSec: 0.06,
     beamDurationSec: category === 'Lazer' ? 1 : 0,
     artId: '',
+    iconId: '',
     bulletArtId: '',
     shotFrameArtId: '',
     previewHost: 'unit',
   });
   ensureWeaponArtId(record);
+  if (!record.label || record.label === record.id) {
+    record.label = defaultRecordLabel(record, category);
+  }
   if (!isTurretWeaponRecord(record)) delete record.shotFrameArtId;
 }
 
@@ -375,7 +413,7 @@ function applyItem(record, category) {
   }
   const defaultArt = artIdsForCategory(category, record)[0] || '';
   ensure(record, fields || ITEM_FIELDS.Block, {
-    label: record.id || '',
+    label: '',
     color: '#8a8a8a',
     typeId: category === 'Ammo' ? 'RESOURCE' : category.toUpperCase(),
     maxStack: category === 'Resource' || category === 'Ammo' ? 64 : 1,
@@ -389,6 +427,8 @@ function applyItem(record, category) {
     canToggle: category === 'Door',
     blocksProjectiles: true,
     weaponId: category === 'Vehicle' ? 'AK47' : '',
+    weaponMounts: [],
+    fireSyncMode: 'simultaneous',
     detectRadius: category === 'Vehicle' ? 420 : 256,
     infiniteAmmo: false,
     priorityScore: 5,
@@ -413,6 +453,7 @@ function applyItem(record, category) {
     damageReduction: category === 'Helmet' ? 0.1 : 0.2,
     markerColor: '#7a9ab0',
     artId: defaultArt,
+    iconId: '',
     speed: 220,
     turnRateRadPerSec: 2.4,
     mobilityHpRatio: 0.45,
@@ -435,10 +476,13 @@ function applyItem(record, category) {
     backpackBonusSlots: 2,
   });
   if (category === 'Vehicle') {
-    if (!record.artId) record.artId = 'Vehicle_ArmorCar_1';
+    if (!record.artId) record.artId = 'Vehicle_ArmorCar';
     record.modelId = modelIdFromVehicleArt(record.artId);
   }
   if (wear && !record.artId) record.artId = defaultArt;
+  if (!record.label || record.label === record.id) {
+    record.label = defaultRecordLabel(record, category);
+  }
 }
 
 function applyEffect(record, type) {
@@ -593,6 +637,8 @@ function renderDraft(body, key, record, ctx) {
       return;
     }
     finishDraft(key, record);
+    // Draft → Main Draw: bake/promote only this record (not theme-wide).
+    if (ctx.promoteArt) ctx.promoteArt(key, record);
     if (ctx.afterApply) ctx.afterApply(record);
     else ctx.touch(true);
   });
@@ -899,37 +945,58 @@ export function renderTyped(body, key, record, ctx) {
       note.className = 'editor-note';
       note.textContent =
         category === 'Vehicle'
-          ? 'Vehicle is unit-host (Tool Draw → Unit): hull + unit + weapon art from Weapon sheet at every Pivot_turrent.'
-          : 'Weapon is shared across every Pivot_turrent on this art.';
+          ? 'Vehicle is unit-host: Multi-Pivot mounts map to Pivot_turrent_1..N (Shared or Per-Mount).'
+          : 'Multi-Pivot: each Pivot_turrent can take its own weaponMount (Shared or Per-Mount).';
       body.appendChild(note);
     }
     appendDivider(body);
     if (category === 'Weapon' && record.maxStack !== 1) record.maxStack = 1;
+    // weaponId / fireSync / infiniteAmmo edited in Weapon Mounts section for armed placeables.
+    const mountCategories =
+      category === 'Base' || category === 'Turret' || category === 'Vehicle';
+    let fieldsForForm = fields;
+    if (mountCategories) {
+      fieldsForForm = fields.filter(
+        (name) =>
+          name !== 'weaponId' &&
+          name !== 'fireSyncMode' &&
+          name !== 'infiniteAmmo'
+      );
+      if (record.fireSyncMode !== FIRE_SYNC.STAGGERED) {
+        record.fireSyncMode = FIRE_SYNC.SIMULTANEOUS;
+      }
+    }
     const formCtx = Object.assign({}, ctx, {
-      only: fields,
+      only: fieldsForForm,
       lockMaxStack: category === 'Weapon',
       afterField: (fieldKey, next) => {
         if (fieldKey === 'artId' && category === 'Vehicle') {
           syncVehicleModelFromArt(record);
         }
+        if (fieldKey === 'artId' && mountCategories) {
+          ctx.touch(true);
+        }
       },
     });
-    if (isLockedBackpack(record)) {
-      const box = document.createElement('div');
-      box.className = 'editor-fields';
-      renderRecord(box, record, record, formCtx);
-      const controls = box.querySelectorAll('input, select, textarea, button');
-      for (let i = 0; i < controls.length; i++) controls[i].disabled = true;
-      body.appendChild(box);
+    if (category === 'Backpack') {
+      // Locked T1–T3 keep id/tier in data; UI only adjusts art (no nested stack fields).
+      renderRecord(body, record, record, Object.assign({}, formCtx, { only: ['artId'] }));
+      if (!isLockedBackpack(record)) {
+        appendDivider(body);
+        body.appendChild(deleteButton(ctx, record.id));
+      }
       return;
     }
-    const fieldsNoSkill = fields.filter((name) => name !== 'skillId');
+    const fieldsNoSkill = fieldsForForm.filter((name) => name !== 'skillId');
     renderRecord(
       body,
       record,
       record,
       Object.assign({}, formCtx, { only: fieldsNoSkill })
     );
+    if (mountCategories) {
+      appendWeaponMountSection(body, record, ctx);
+    }
     if (category === 'Vest' || category === 'Helmet') {
       renderArmorExtra(body, record, ctx);
     }

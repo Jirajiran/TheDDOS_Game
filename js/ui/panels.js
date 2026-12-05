@@ -34,7 +34,7 @@ export function createPanels(_dom, hooks) {
     if (!uiReady()) return;
     const match = hooks.getMatch();
     const inv = match && match.inventory;
-    const recipes = CRAFT_RECIPES.filter((r) => r.category === craftCategory).map(
+    const recipes = CRAFT_RECIPES.filter((r) => r.category === craftCategory && !r.disabled && r.enabled !== false).map(
       (r) => {
         const def = getItemDef(r.itemId);
         const costBits = [];

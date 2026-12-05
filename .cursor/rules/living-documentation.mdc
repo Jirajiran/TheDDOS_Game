@@ -1,0 +1,14 @@
+---
+description: >-
+  After significant architecture or feature work, update LIVING_STATE and
+  keep Doc hub as the single index. Prevents session memory decay.
+alwaysApply: true
+---
+
+# Living Documentation
+
+1. งานใหญ่จบรอบ → อัปเดต `Doc/01_blueprint/LIVING_STATE.md` (สถานะส่งมอบ · โดเมนที่เปลี่ยน · บัคค้างสั้นๆ)
+2. สารบัญเดียว: `Doc/00_Doc_Index.md` (ห้ามสร้าง INDEX/AskKeep ซ้ำ)
+3. ก่อนดีบักข้ามเซสชัน: อ่าน LIVING_STATE ก่อนสแกนทั้ง repo
+4. กราฟความสัมพันธ์เมื่อต้องการภาพรวม:
+   `python .agents/SkillsToolForGame/tools/agent_cli.py mermaid --dir .`

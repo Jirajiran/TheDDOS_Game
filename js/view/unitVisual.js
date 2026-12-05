@@ -14,7 +14,12 @@ import {
   ARMOR_VEST_ART_IDS,
   ARMOR_TOP_ART_IDS,
   closedModelGroupId,
+  customUnitSkinKey,
   listClosedModelGroupIds,
+  parseCustomUnitSkinKey,
+  resolvePartsFromSkinGroupId,
+  resolveUnitParts,
+  resolvePreviewArtGroupId,
 } from '../assets/closedCatalog.js';
 import {
   resolveHeldVisual,
@@ -35,7 +40,9 @@ import {
   yieldPaint,
 } from './artPool.js';
 
-export const UNIT_TEMPLATE_URL = UNIT_TEMPLATE_FILE;
+export function UNIT_TEMPLATE_URL() {
+  return UNIT_TEMPLATE_FILE();
+}
 
 /** @typedef {'idle'|'hold_Gun'|'hold_Gun_2'|'Fist'|'PlaceBlock'|'Shoting'|'Shoting_2'|'Reload_Mag'|'Reload_Mag_2'|'Reload_Shotgun'} UnitVisualAction */
 
@@ -140,11 +147,86 @@ const IDLE_PIVOT_ARM1_FALLBACK = Object.freeze([
   'Pivot_Arm_1_FL_FL_FL_FL_FL',
 ]);
 
-const MEASURE_PREFIXES = ['SizeView', 'ColliderBody'];
-const ARM_ID_RE = /^Arm_/i;
-const BODY_ID_RE = /^(Body|Outfit)/i;
-const ASSET_BOTTOM_RE = /^Pivot_Asset_Bottom/i;
-const ASSET_TOP_RE = /^Pivot_Asset_Top/i;
+/** Match editor unitArt layer ids (Unit_Catalog ColdWar). */
+const ARM_ID_RE = /^(Arm_|Asset_Unit_Arm_|Asset_Arm_)/i;
+const BODY_ID_RE = /^(Body_|Body$|Outfit_)/i;
+/** Outfit_*_Bottom (+ legacy pivot markers). */
+const ASSET_BOTTOM_RE =
+  /^(Outfit_.*_Bottom|Pivot_Outfit_Bottom|Pivot_Asset_Bottom)/i;
+/** Outfit_*_Top / Art_Head (+ legacy pivot markers). */
+const ASSET_TOP_RE =
+  /^(Outfit_.*_Top|Art_Head|Pivot_Outfit_Top|Pivot_Asset_Top)/i;
+/** Measure / reference prefixes aligned with Unit_Catalog (strip before raster). */
+const MEASURE_PREFIXES = Object.freeze(['SizeView', 'Collider', 'Pivot_']);
+const GIMMICK_META_RE = /^Grimmick_Acton_/i;
+/** Fallback arm pack when custom parts omit armArtId. */
+const FALLBACK_ARM_PACK = 'Asset_Arm_Default_1';
+
+function isReferenceMarkerId(id) {
+  const base = String(id || '').replace(/(_FL)+$/g, '');
+  if (!base) return false;
+  for (let i = 0; i < MEASURE_PREFIXES.length; i++) {
+    if (base.indexOf(MEASURE_PREFIXES[i]) === 0) return true;
+  }
+  if (base.indexOf('Area_interactive') === 0) return true;
+  if (/^Action_/i.test(base)) return true;
+  if (/^Grimmic_Sensor$/i.test(base)) return true;
+  if (GIMMICK_META_RE.test(base)) return true;
+  return false;
+}
+
+function readTransformTranslate(transform) {
+  const text = String(transform || '').trim();
+  if (!text) return { x: 0, y: 0 };
+  const mat = /matrix\s*\(\s*([^)]+)\)/i.exec(text);
+  if (mat) {
+    const parts = mat[1].split(/[\s,]+/).map(Number);
+    if (parts.length >= 6 && parts.every((n) => !isNaN(n))) {
+      return { x: parts[4], y: parts[5] };
+    }
+  }
+  return { x: 0, y: 0 };
+}
+
+function readPrimarySizeViewTranslate(root) {
+  if (!root) return null;
+  const nodes = root.querySelectorAll('[id]');
+  let fallback = null;
+  for (let i = 0; i < nodes.length; i++) {
+    const id = String(nodes[i].getAttribute('id') || '').replace(/(_FL)+$/g, '');
+    if (!/^SizeView/i.test(id)) continue;
+    const off = readTransformTranslate(nodes[i].getAttribute('transform'));
+    if (/^SizeView(_\d+)?$/i.test(id)) return off;
+    if (!fallback) fallback = off;
+  }
+  return fallback;
+}
+
+function normalizeCloneToSizeViewOrigin(clone) {
+  if (!clone) return clone;
+  const off = readPrimarySizeViewTranslate(clone);
+  if (off) {
+    clone.setAttribute(
+      'transform',
+      'matrix(1,0,0,1,' + -off.x + ',' + -off.y + ')'
+    );
+  } else {
+    clone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
+  }
+  return clone;
+}
+
+function stripReferenceMarkers(clone) {
+  if (!clone) return;
+  const nodes = Array.prototype.slice.call(clone.querySelectorAll('[id]'));
+  for (let i = 0; i < nodes.length; i++) {
+    const el = nodes[i];
+    if (!el || !el.parentNode) continue;
+    if (isReferenceMarkerId(el.getAttribute('id') || '')) {
+      el.parentNode.removeChild(el);
+    }
+  }
+}
 
 /** Native pool resolution per SizeView cell (lineless). Arms use same pixel density. */
 const RASTER_PX = ART_POOL_PIXEL;
@@ -187,17 +269,25 @@ export function enemySkinGroupId() {
 }
 
 /**
- * Skin from unit sheet / archetype `model` (closed catalog) — not team/role hard lock.
+ * Skin from unit sheet / archetype — always Template+parts key (preset or custom).
+ * Preview + Gameplay share the same recipe key.
  * @param {object|null} record unit sheet, archetype, or { model, skinGroupId }
  * @param {string} [fallbackGroupId]
  */
 export function skinGroupIdFromSheet(record, fallbackGroupId) {
-  if (record && record.skinGroupId) return String(record.skinGroupId);
-  if (record && record.model) {
-    const gid = closedModelGroupId(record.model);
-    if (gid) return gid;
+  if (record) {
+    const parts = resolveUnitParts(record);
+    const key = customUnitSkinKey(parts);
+    if (key) return key;
   }
-  if (fallbackGroupId) return fallbackGroupId;
+  if (fallbackGroupId) {
+    const fromFb = resolvePartsFromSkinGroupId(fallbackGroupId);
+    if (fromFb) {
+      const key = customUnitSkinKey(fromFb);
+      if (key) return key;
+    }
+    return String(fallbackGroupId);
+  }
   return enemySkinGroupId();
 }
 
@@ -240,6 +330,7 @@ function loadArmPoses(doc) {
   _armPoses.clear();
   const actions = Object.keys(ACTION_ARM_IDS);
   const idlePivotFallback = { a: 1, b: 0, c: 0, d: 1, e: -19.85, f: 16.15 };
+  const identity = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
   for (let i = 0; i < actions.length; i++) {
     const act = actions[i];
     const spec = ACTION_ARM_IDS[act];
@@ -250,11 +341,11 @@ function loadArmPoses(doc) {
     const pivotId = ACTION_PIVOT_ARM1_IDS[act];
     let piv = pivotId ? doc.getElementById(pivotId) : null;
     if (!piv) piv = findByIds(doc, IDLE_PIVOT_ARM1_FALLBACK);
+    // Idle / fallback = identity delta — Art_1_Arm scale lives in the baked bitmap.
+    const isIdle = act === UNIT_VISUAL_ACTIONS.idle;
     _armPoses.set(act, {
-      arm1: a1 ? parseMatrixAttr(a1) : { a: 0.37, b: 0, c: 0, d: 0.37, e: 0, f: 0 },
-      arm2: a2
-        ? parseMatrixAttr(a2)
-        : { a: -0.37, b: 0, c: 0, d: 0.37, e: 0, f: 0 },
+      arm1: isIdle ? identity : a1 ? parseMatrixAttr(a1) : identity,
+      arm2: isIdle ? identity : a2 ? parseMatrixAttr(a2) : identity,
       pivot1: piv ? parseMatrixAttr(piv) : idlePivotFallback,
     });
   }
@@ -303,56 +394,53 @@ function wrapSvg(inner, vb, px) {
 }
 
 /**
- * Keep only nodes matching keepRe; hide measure/arms/other layers.
+ * Keep only direct children for layer kind (same rules as editor unitArt).
+ * Arms are never kept here — they bake via ensureArmImage.
  * @param {'body'|'assetTop'|'assetBottom'} kind
  */
 function filterSkinClone(clone, kind) {
-  const all = clone.querySelectorAll('[id]');
-  for (let i = 0; i < all.length; i++) {
-    const el = all[i];
+  stripReferenceMarkers(clone);
+  const kids = Array.prototype.slice.call(clone.children || []);
+  for (let i = 0; i < kids.length; i++) {
+    const el = kids[i];
+    if (!el || el.nodeType !== 1) continue;
     const id = el.getAttribute('id') || '';
-    let hide = false;
-    for (let p = 0; p < MEASURE_PREFIXES.length; p++) {
-      if (id.indexOf(MEASURE_PREFIXES[p]) === 0) {
-        hide = true;
-        break;
-      }
+    if (!id) continue;
+    const arm = ARM_ID_RE.test(id);
+    const bottom = ASSET_BOTTOM_RE.test(id);
+    const top = ASSET_TOP_RE.test(id);
+    let keep = false;
+    if (kind === 'assetBottom') keep = bottom;
+    else if (kind === 'assetTop') keep = top;
+    else if (kind === 'body') {
+      keep = !arm && !bottom && !top && !isReferenceMarkerId(id);
     }
-    if (hide) {
-      hideEl(el);
-      continue;
-    }
-    if (ARM_ID_RE.test(id)) {
-      hideEl(el);
-      continue;
-    }
-    if (kind === 'body') {
-      if (ASSET_TOP_RE.test(id) || ASSET_BOTTOM_RE.test(id)) hideEl(el);
-      else if (!BODY_ID_RE.test(id) && id.indexOf('Pivot_') === 0) hideEl(el);
-      else if (
-        !BODY_ID_RE.test(id) &&
-        !/^Default_skin/i.test(id) &&
-        !/^Asset_skin/i.test(id)
-      ) {
-        // Keep nested transforms under Body/Outfit; hide stray Pivot_Arm etc.
-        if (/^Pivot_/i.test(id)) hideEl(el);
-      }
-    } else if (kind === 'assetBottom') {
-      if (!ASSET_BOTTOM_RE.test(id) && id !== clone.getAttribute('id')) {
-        if (BODY_ID_RE.test(id) || ASSET_TOP_RE.test(id) || /^Pivot_/i.test(id))
-          hideEl(el);
-      }
-    } else if (kind === 'assetTop') {
-      if (!ASSET_TOP_RE.test(id) && id !== clone.getAttribute('id')) {
-        if (
-          BODY_ID_RE.test(id) ||
-          ASSET_BOTTOM_RE.test(id) ||
-          /^Pivot_/i.test(id)
-        )
-          hideEl(el);
-      }
-    }
+    if (!keep) hideEl(el);
   }
+}
+
+function cloneNormalizedGroup(doc, groupId) {
+  if (!doc || !groupId) return null;
+  const resolved = resolvePreviewArtGroupId(groupId) || groupId;
+  const src = doc.getElementById(resolved) || doc.getElementById(groupId);
+  if (!src) return null;
+  const clone = src.cloneNode(true);
+  clone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
+  normalizeCloneToSizeViewOrigin(clone);
+  stripReferenceMarkers(clone);
+  return clone;
+}
+
+/** Custom body layer = body (+ eye stacked after). */
+function buildCustomBodyClone(doc, parts) {
+  if (!parts) return null;
+  const root = doc.createElementNS('http://www.w3.org/2000/svg', 'g');
+  root.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
+  const body = cloneNormalizedGroup(doc, parts.bodyArtId);
+  if (body) root.appendChild(body);
+  const eye = cloneNormalizedGroup(doc, parts.eyeArtId);
+  if (eye) root.appendChild(eye);
+  return root.childNodes.length ? root : null;
 }
 
 async function ensureLayerImage(skinGroupId, kind) {
@@ -362,14 +450,31 @@ async function ensureLayerImage(skinGroupId, kind) {
 
   const p = (async () => {
     const doc = new DOMParser().parseFromString(_svgText, 'image/svg+xml');
-    const src = doc.getElementById(skinGroupId);
-    if (!src) {
+    const parts =
+      parseCustomUnitSkinKey(skinGroupId) ||
+      resolvePartsFromSkinGroupId(skinGroupId);
+    let clone = null;
+    if (parts) {
+      if (kind === 'body') clone = buildCustomBodyClone(doc, parts);
+      else if (kind === 'assetBottom' && parts.bottomArtId) {
+        clone = cloneNormalizedGroup(doc, parts.bottomArtId);
+      } else if (kind === 'assetTop' && parts.topArtId) {
+        clone = cloneNormalizedGroup(doc, parts.topArtId);
+      }
+    } else {
+      const resolved = resolvePreviewArtGroupId(skinGroupId) || skinGroupId;
+      const src = doc.getElementById(resolved) || doc.getElementById(skinGroupId);
+      if (src) {
+        clone = src.cloneNode(true);
+        clone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
+        normalizeCloneToSizeViewOrigin(clone);
+        filterSkinClone(clone, kind);
+      }
+    }
+    if (!clone) {
       _layerCache.set(key, null);
       return null;
     }
-    const clone = src.cloneNode(true);
-    clone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
-    filterSkinClone(clone, kind);
     const markup = wrapSvg(
       new XMLSerializer().serializeToString(clone),
       LOCAL_VB,
@@ -397,26 +502,75 @@ async function ensureLayerImage(skinGroupId, kind) {
   return p;
 }
 
+function isArmWhichId(id, which) {
+  const base = String(id || '').replace(/(_FL)+$/g, '');
+  if (which === 1) {
+    // Prefix match (user contract) but not Asset_Unit_Arm_10 / Asset_Arm_12.
+    return (
+      /^Asset_Unit_Arm_1(?![0-9])/i.test(base) ||
+      /^Asset_Arm_1(?![0-9])/i.test(base) ||
+      /^Arm_1$/i.test(base) ||
+      /^Arm_n/i.test(base)
+    );
+  }
+  if (which === 2) {
+    return (
+      /^Asset_Unit_Arm_2(?![0-9])/i.test(base) ||
+      /^Asset_Arm_2(?![0-9])/i.test(base) ||
+      /^Arm_2$/i.test(base)
+    );
+  }
+  return false;
+}
+
 function findArmChild(root, which) {
   if (!root) return null;
-  const kids = root.querySelectorAll('[id]');
-  let armEl = null;
-  for (let i = 0; i < kids.length; i++) {
-    const id = kids[i].getAttribute('id') || '';
-    if (which === 1 && (/^Asset_Arm_1/i.test(id) || /^Arm_1/i.test(id))) {
-      armEl = kids[i];
-      break;
-    }
-    if (which === 2 && (/^Asset_Arm_2/i.test(id) || /^Arm_2/i.test(id))) {
-      armEl = kids[i];
-      break;
-    }
-    if (which === 1 && /^Arm_n/i.test(id)) {
-      armEl = kids[i];
-      break;
+  // Prefer direct children of Asset_Arm_* / Template pack (duplicate ids across catalog).
+  const direct = root.children || [];
+  for (let i = 0; i < direct.length; i++) {
+    if (isArmWhichId(direct[i].getAttribute('id') || '', which)) {
+      return direct[i];
     }
   }
-  return armEl;
+  const kids = root.querySelectorAll('[id]');
+  for (let i = 0; i < kids.length; i++) {
+    if (isArmWhichId(kids[i].getAttribute('id') || '', which)) {
+      return kids[i];
+    }
+  }
+  return null;
+}
+
+/**
+ * Bake arm / vest-arm with Art_1_Arm scale kept; SizeViewArm center → (0,0)
+ * then strip markers — matches Editor ArmWrap prepareArmPieceForWrapper.
+ */
+function resetArmPoseInnersForBake(armClone) {
+  if (!armClone) return;
+  armClone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
+  let sva = null;
+  const nodes = armClone.querySelectorAll('[id]');
+  for (let i = 0; i < nodes.length; i++) {
+    const base = String(nodes[i].getAttribute('id') || '').replace(/(_FL)+$/g, '');
+    if (
+      /^Asset_Arm_[12]$/i.test(base) ||
+      /^Asset_Unit_Arm_[12]$/i.test(base) ||
+      /^Arm_[12]$/i.test(base)
+    ) {
+      nodes[i].setAttribute('transform', 'matrix(1,0,0,1,0,0)');
+      continue;
+    }
+    if (!sva && /^SizeViewArm$/i.test(base)) sva = nodes[i];
+  }
+  if (sva) {
+    const off = readTransformTranslate(sva.getAttribute('transform'));
+    armClone.setAttribute(
+      'transform',
+      'matrix(1,0,0,1,' + -off.x + ',' + -off.y + ')'
+    );
+  }
+  // Keep Art_1_Arm scale; drop SizeViewArm / Pivot_Arm before raster.
+  stripReferenceMarkers(armClone);
 }
 
 async function ensureArmImage(skinGroupId, which) {
@@ -426,8 +580,26 @@ async function ensureArmImage(skinGroupId, which) {
 
   const p = (async () => {
     const doc = new DOMParser().parseFromString(_svgText, 'image/svg+xml');
-    const skin = doc.getElementById(skinGroupId);
-    let armEl = findArmChild(skin, which);
+    const parts =
+      parseCustomUnitSkinKey(skinGroupId) ||
+      resolvePartsFromSkinGroupId(skinGroupId);
+    let armEl = null;
+    const armPackId =
+      (parts && parts.armArtId && String(parts.armArtId).trim()) ||
+      FALLBACK_ARM_PACK;
+    // Scoped under Asset_Arm_* pack — ids Asset_Arm_1|2 / Asset_Unit_Arm_* duplicate.
+    const packId = resolvePreviewArtGroupId(armPackId) || armPackId;
+    const pack = doc.getElementById(packId) || doc.getElementById(armPackId);
+    armEl = findArmChild(pack, which);
+    if (!armEl) {
+      // Template_PlaceHold sockets as last art-bearing fallback.
+      const rig =
+        doc.getElementById('Template_PlaceHold') ||
+        doc.getElementById(
+          resolvePreviewArtGroupId(skinGroupId) || skinGroupId
+        );
+      armEl = findArmChild(rig, which);
+    }
     if (!armEl) {
       armEl = findByIds(
         doc,
@@ -439,7 +611,9 @@ async function ensureArmImage(skinGroupId, which) {
       return null;
     }
     const clone = armEl.cloneNode(true);
-    clone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
+    // Identity pose bake then drop SizeViewArm / Pivot_Arm before raster.
+    resetArmPoseInnersForBake(clone);
+    stripReferenceMarkers(clone);
     const markup = wrapSvg(
       new XMLSerializer().serializeToString(clone),
       ARM_VB,
@@ -467,7 +641,10 @@ async function ensureArmImage(skinGroupId, which) {
   return p;
 }
 
-/** Vest arm overlay — raster from Asset_Arm_Vest_* / Asset_Arm_1|2 (not skin). */
+/**
+ * Vest arm overlay — only Asset_Arm_1|2 from Asset_Arm_Vest_* (same pose as skin arms).
+ * Drawn only when unit.activeArmorVestId is set (Wear On / applyLoadoutWear).
+ */
 async function ensureVestArmImage(vestGroupId, which) {
   const key = `vestArm${which}::${vestGroupId}`;
   if (_armCache.has(key)) return _armCache.get(key);
@@ -476,13 +653,14 @@ async function ensureVestArmImage(vestGroupId, which) {
   const p = (async () => {
     const doc = new DOMParser().parseFromString(_svgText, 'image/svg+xml');
     const vest = doc.getElementById(vestGroupId);
+    // Pieces only — never bake the vest pack shell (old catalog offset).
     const armEl = findArmChild(vest, which);
     if (!armEl) {
       _armCache.set(key, null);
       return null;
     }
     const clone = armEl.cloneNode(true);
-    clone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
+    resetArmPoseInnersForBake(clone);
     const markup = wrapSvg(
       new XMLSerializer().serializeToString(clone),
       ARM_VB,
@@ -520,15 +698,9 @@ async function ensureWornTopImage(topGroupId) {
       return null;
     }
     const clone = src.cloneNode(true);
-    // Drop shelf translate (e.g. 143,329) — same as Editor cloneArtGroup.
     clone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
-    const all = clone.querySelectorAll('[id]');
-    for (let i = 0; i < all.length; i++) {
-      const id = all[i].getAttribute('id') || '';
-      for (let pfx = 0; pfx < MEASURE_PREFIXES.length; pfx++) {
-        if (id.indexOf(MEASURE_PREFIXES[pfx]) === 0) hideEl(all[i]);
-      }
-    }
+    normalizeCloneToSizeViewOrigin(clone);
+    stripReferenceMarkers(clone);
     const markup = wrapSvg(
       new XMLSerializer().serializeToString(clone),
       LOCAL_VB,
@@ -555,7 +727,7 @@ function wrapItemHoldSvg(inner, vb, px) {
 async function ensureItemHoldText() {
   if (_itemHoldText) return true;
   try {
-    const res = await fetch(ITEM_HOLD_FILE + '?v=20261126a', { cache: 'no-cache' });
+    const res = await fetch(ITEM_HOLD_FILE() + '?v=20261126a', { cache: 'no-cache' });
     if (!res.ok) return false;
     _itemHoldText = await res.text();
     const doc = new DOMParser().parseFromString(_itemHoldText, 'image/svg+xml');
@@ -587,6 +759,8 @@ async function ensureWornShieldImage(shieldGroupId) {
     }
     const clone = src.cloneNode(true);
     clone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
+    normalizeCloneToSizeViewOrigin(clone);
+    stripReferenceMarkers(clone);
     const markup = wrapItemHoldSvg(
       new XMLSerializer().serializeToString(clone),
       LOCAL_VB,
@@ -602,6 +776,7 @@ async function ensureWornShieldImage(shieldGroupId) {
   return p;
 }
 
+/** Vest art only when Wear On equipped the vest channel (activeArmorVestId). */
 function wornVestArtId(unit) {
   const id = unit && (unit.activeArmorVestId || unit.activeArmorId);
   if (!id) return '';
@@ -609,6 +784,7 @@ function wornVestArtId(unit) {
   return (def && def.artId && String(def.artId).trim()) || '';
 }
 
+/** Helmet/Top only when Wear On equipped TOP channel. */
 function wornTopArtId(unit) {
   const id = unit && unit.activeArmorTopId;
   if (!id) return '';
@@ -678,30 +854,34 @@ export function getShieldWearSlotIconHref(itemId) {
   return null;
 }
 
-/** Idle composite for menu preview (bottom + arms + body + top). */
+/** Idle composite for menu preview — Template+parts when recipe known. */
 export async function ensureIdleComposite(skinGroupId) {
   const key = `idle::${skinGroupId}`;
   if (_layerCache.has(key)) return _layerCache.get(key);
   if (_pending.has(key)) return _pending.get(key);
 
   const p = (async () => {
+    const parts = resolvePartsFromSkinGroupId(skinGroupId);
+    if (parts) {
+      // Warm layer/arm caches from the same Template+Asset_* recipe as gameplay.
+      await ensureLayerImage(customUnitSkinKey(parts), 'body');
+      await ensureArmImage(customUnitSkinKey(parts), 1);
+      await ensureArmImage(customUnitSkinKey(parts), 2);
+      const body = _layerCache.get(`body::${customUnitSkinKey(parts)}`);
+      _layerCache.set(key, body || null);
+      return body || null;
+    }
     const doc = new DOMParser().parseFromString(_svgText, 'image/svg+xml');
-    const src = doc.getElementById(skinGroupId);
+    const resolved = resolvePreviewArtGroupId(skinGroupId) || skinGroupId;
+    const src = doc.getElementById(resolved) || doc.getElementById(skinGroupId);
     if (!src) {
       _layerCache.set(key, null);
       return null;
     }
     const clone = src.cloneNode(true);
     clone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
-    const all = clone.querySelectorAll('[id]');
-    for (let i = 0; i < all.length; i++) {
-      const id = all[i].getAttribute('id') || '';
-      for (let pfx = 0; pfx < MEASURE_PREFIXES.length; pfx++) {
-        if (id.indexOf(MEASURE_PREFIXES[pfx]) === 0) hideEl(all[i]);
-      }
-      // Hide pivot markers (not real Asset art yet).
-      if (/^Pivot_Arm/i.test(id)) hideEl(all[i]);
-    }
+    normalizeCloneToSizeViewOrigin(clone);
+    stripReferenceMarkers(clone);
     const markup = wrapSvg(
       new XMLSerializer().serializeToString(clone),
       LOCAL_VB,

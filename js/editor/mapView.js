@@ -227,7 +227,8 @@ function edgeAt(area, x, y, tol) {
 }
 
 /** Match gameplay: allow a bit of void past the map so content is not edge-stuck. */
-const EDITOR_EDGE_MARGIN = 64;
+/** Extra pan room past map edge (place units/objects without clamping hard). */
+const EDITOR_EDGE_MARGIN = 480;
 
 function clampCamera(camera, world) {
   const minW = Math.min(world.w, 256);
@@ -487,7 +488,18 @@ export function mountMapView(svg, api) {
     svg.style.cursor = cursor;
   }
 
+  let paintDepth = 0;
   function paint() {
+    if (paintDepth > 0) return;
+    paintDepth += 1;
+    try {
+      paintInner();
+    } finally {
+      paintDepth -= 1;
+    }
+  }
+
+  function paintInner() {
     const doc = api.getDoc();
     if (!doc) return;
     const world = worldSize(doc);
@@ -501,7 +513,14 @@ export function mountMapView(svg, api) {
     for (let i = 0; i < selectedPlacedIds.length; i++) selectedPlacedSet[selectedPlacedIds[i]] = true;
     const toolMode = api.getToolMode ? api.getToolMode() : 'area';
     const pack = api.getPack ? api.getPack() : null;
-    const onPoolReady = () => paint();
+    // Async bake only — sync onReady during paint must not re-enter.
+    const onPoolReady = () => {
+      if (paintDepth > 0) {
+        queuePromise.resolve().then(() => paint());
+        return;
+      }
+      paint();
+    };
 
     svg.setAttribute(
       'viewBox',

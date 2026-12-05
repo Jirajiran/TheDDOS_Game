@@ -5,8 +5,9 @@
 
 ## สารบัญ
 1. UI / HUD Overlay (GamePlay)
-2. Menu-Net (เฟสถัดไป)
-3. Parked — MainMenu Hash Display
+2. Menu shell mock (Step-1 DOM UX)
+3. Menu-Net (เฟสถัดไป)
+4. Parked — MainMenu Hash Display
 
 ---
 
@@ -26,14 +27,26 @@
 
 ---
 
-## 2. Menu-Net (เฟสถัดไป)
+## 2. Menu shell mock (Step-1 DOM UX)
+
+- **เป้าหมาย:** เปลือกเมนูเล่นได้โดยไม่บังคับ `MainMenu.svg` / CreateJS · ไม่พังปุ่ม Start / Editor
+- **ไฟล์:** `css/menu-shell.css` · `js/ui/shell/menuShell.js` · สะพาน API ใน `js/mainMenuUi.js` (`USE_CREATEJS_MENU`)
+- **โฟลว์:** Boot → Menu → Mode Browser (Alone/Join) → Lobby → Loading B → Play
+- **กติกา mock:** hash เข้า browser/host เฉพาะเมื่อมีห้อง · skin drawer = preview stage ไม่ใช่ 3-slot picker · ready > 50% ถึงยิง `onPlay` · Alone ดึง `data/folder1/alone_list.json` (fallback MOCK)
+- **Theme pack:** โหลดตอน Loading B / เข้าแมตช์ — ไม่โหลดที่เมนู · registry ที่ `data/themes/themes.json` (สแกนด้วย `theme_scanner.py`)
+- **Editor:** Menu→Editor โหลดแค่ pack defs + รายชื่อธีม · กด CREATE หลังเลือก THEME PACK ถึงโหลด catalog SVG
+- **Step-2 (ภายหลัง):** ชั้น SVG ตาม id / AssetSVG — ยังไม่ทำในเฟสนี้
+
+---
+
+## 3. Menu-Net (เฟสถัดไป)
 
 - **สถานะ:** ยังไม่พัฒนาในเฟส Static Portfolio (ต้องรองรับระบบห้อง / WebRTC / Lobby ภายหลัง)
 - **ชั้น Boot ก่อนเข้าแมตช์:** ดูที่ `06_Tech_Shell_Editor/01_WebShell_Bootstrap.md`
 
 ---
 
-## 3. Parked — MainMenu Hash Display
+## 4. Parked — MainMenu Hash Display
 
 - **สถานะ:** พักงานชั่วคราว (ห้ามแก้จนกว่าจะเปิดเฟส `menu-net`)
 - **ปัญหาเดิม:** `HashingOutPut` (`Design/MainMenu.js`) ยังแสดงรหัสแบบมี prefix `#RM-` จาก `UIRoom.generateHash()` (`js/mainMenuUi.js`) แม้จะลบ preview ออกจาก `InputHash` แล้ว

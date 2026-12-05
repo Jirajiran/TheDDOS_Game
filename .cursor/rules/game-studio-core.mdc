@@ -1,0 +1,34 @@
+---
+description: >-
+  SkillSortWord search when symbol/layer unknown; API/art dedupe.
+  Not mandatory for single-point bugs with a known path.
+globs: ["**/*.{js,ts,tsx,mjs,cjs,py}"]
+alwaysApply: true
+---
+
+# Game Studio Core Guardrails
+
+## 1. SkillSortWord — ค้นหาเมื่อจำเป็น (ไม่บังคับทุกไฟล์)
+
+เครื่องมือ: `.agents/SkillsToolForGame/tools/SortedWord.py`  
+(ห่อ CLI: `.agents/SkillsToolForGame/tools/agent_cli.py`)
+
+**ใช้เมื่อ**
+- ไม่รู้ว่า class / function / ตัวแปรอยู่ไฟล์หรือชั้น Doc ไหน
+- ต้องการความสัมพันธ์ข้ามโมดูลก่อนเปิดหลายไฟล์
+
+**ข้ามได้เมื่อ**
+- รู้พาธ+บรรทัดชัด (บัคจุดเดียว) → อ่าน/grep ช่วงนั้นพอ
+
+```bash
+python .agents/SkillsToolForGame/tools/SortedWord.py . --search <word>
+python .agents/SkillsToolForGame/tools/SortedWord.py . --symbol <Name>
+```
+
+ห้ามเดาสัญลักษณ์แล้วอ่านไฟล์ทั้งก้อนโดยไม่จำเป็น  
+Hub Doc: `Doc/00_Doc_Index.md`
+
+## 2. API & Art Deduplication
+
+- ขอ API / อาร์ต / asset หนัก → เช็กแคชและ registry ในโปรเจกต์ก่อน
+- อ้างพาธและพารามิเตอร์ผ่านตัวแปร/แม็พกลาง ไม่ hardcode ซ้ำ

@@ -1,0 +1,45 @@
+{
+  "version": 1,
+  "catalogFiles": [
+    "Block_Catalog.svg",
+    "GrimmickAsset_Catalog.svg",
+    "Icon_Catalog.svg",
+    "Unit_Catalog.svg",
+    "Vehicle_Catalog.svg",
+    "Weapon_Catalog.svg"
+  ],
+  "defaultTheme": "ColdWar",
+  "themes": [
+    {
+      "id": "ColdeWar",
+      "label": "ColdeWar",
+      "path": "Asset/Theme/ColdeWar",
+      "ok": true,
+      "catalogs": {
+        "Block_Catalog.svg": "Asset/Theme/ColdeWar/Block_Catalog.svg",
+        "GrimmickAsset_Catalog.svg": "Asset/Theme/ColdeWar/GrimmickAsset_Catalog.svg",
+        "Icon_Catalog.svg": "Asset/Theme/ColdeWar/Icon_Catalog.svg",
+        "Unit_Catalog.svg": "Asset/Theme/ColdeWar/Unit_Catalog.svg",
+        "Vehicle_Catalog.svg": "Asset/Theme/ColdeWar/Vehicle_Catalog.svg",
+        "Weapon_Catalog.svg": "Asset/Theme/ColdeWar/Weapon_Catalog.svg"
+      },
+      "missing": []
+    },
+    {
+      "id": "ColdWar",
+      "label": "ColdWar",
+      "path": "Asset/Theme/ColdWar",
+      "ok": true,
+      "catalogs": {
+        "Block_Catalog.svg": "Asset/Theme/ColdWar/Block_Catalog.svg",
+        "GrimmickAsset_Catalog.svg": "Asset/Theme/ColdWar/GrimmickAsset_Catalog.svg",
+        "Icon_Catalog.svg": "Asset/Theme/ColdWar/Icon_Catalog.svg",
+        "Unit_Catalog.svg": "Asset/Theme/ColdWar/Unit_Catalog.svg",
+        "Vehicle_Catalog.svg": "Asset/Theme/ColdWar/Vehicle_Catalog.svg",
+        "Weapon_Catalog.svg": "Asset/Theme/ColdWar/Weapon_Catalog.svg"
+      },
+      "missing": []
+    }
+  ],
+  "warnings": []
+}

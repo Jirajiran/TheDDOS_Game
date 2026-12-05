@@ -270,7 +270,14 @@ export function createPlacedBlock(match, itemId, gx, gy, blockDef, opts = {}) {
     armorType: blockDef.armorType,
     alive: true,
     isDefeatCondition: !!blockDef.isDefeatCondition,
-    isTurret: !!blockDef.isTurret || (!!blockDef.weaponId && blockDef.isDefeatCondition),
+    isTurret:
+      !!blockDef.isTurret ||
+      (!!blockDef.isDefeatCondition &&
+        !!(
+          blockDef.weaponId ||
+          (Array.isArray(blockDef.weaponMounts) &&
+            blockDef.weaponMounts.some((m) => m && m.weaponId))
+        )),
     isHeal: !!blockDef.isHeal,
     isGen: !!blockDef.isGen,
     isFactory: !!blockDef.isFactory,
@@ -287,6 +294,17 @@ export function createPlacedBlock(match, itemId, gx, gy, blockDef, opts = {}) {
     projectileSolid: !blockDef.allowProjectilePass,
     allowProjectilePass: !!blockDef.allowProjectilePass,
     weaponId: blockDef.weaponId || null,
+    /** Multi-Pivot mounts (legacy weaponId mirrored to [0]). */
+    weaponMounts: Array.isArray(blockDef.weaponMounts)
+      ? blockDef.weaponMounts.map((m) => Object.assign({}, m))
+      : blockDef.weaponId
+        ? [{ weaponId: blockDef.weaponId, baseAimDeg: 0, fireArcDeg: 360, controlMode: 'ASSIST_BOT', targetPriority: 'HOSTILE', turretTurnRate: 4.5 }]
+        : [],
+    fireSyncMode:
+      blockDef.fireSyncMode === 'staggered' ? 'staggered' : 'simultaneous',
+    infiniteAmmo: !!blockDef.infiniteAmmo,
+    /** Per-mount aim / cooldown runtime (filled on first fire tick). */
+    mountRuntime: [],
     /** BlockArt group for Pivot_turrent / SizeView (runtime draw + muzzle). */
     artId: resolvePlaceableArtId(blockDef, itemId),
     resistPercent:

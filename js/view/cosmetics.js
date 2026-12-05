@@ -14,6 +14,7 @@ import {
 } from './weaponBtnArt.js';
 import { preloadBlockArt } from './blockArt.js';
 import { preloadVehicleArt } from './vehicleArt.js';
+import { artPoolKeyWeapon, getGameplayArtPool } from './artPool.js';
 
 /** Same local frame as Unit_Template draw (SizeView is 64 wide). */
 const UNIT_LOCAL_W = 64;
@@ -113,10 +114,38 @@ export function weaponArtSpec(weaponId) {
   if (!weaponId) return null;
   // Accept pack keys (WEAPON_50CAL) and catalog display (Weapon_50Cal).
   const raw = String(weaponId);
+  const def = getWeaponDef(raw) || getWeaponDef(raw.toUpperCase());
+  const defArt =
+    def && typeof def.artId === 'string' && def.artId.trim()
+      ? def.artId.trim()
+      : '';
+  const defIcon =
+    def && typeof def.iconId === 'string' && def.iconId.trim()
+      ? def.iconId.trim()
+      : '';
   const candidates = [raw, raw.toUpperCase()];
   for (let i = 0; i < candidates.length; i++) {
     const key = WEAPON_ART_ALIAS[candidates[i]] || candidates[i];
-    if (WEAPON_BTN_ART[key]) return WEAPON_BTN_ART[key];
+    const mapped = WEAPON_BTN_ART[key];
+    if (mapped) {
+      if (!defArt && !defIcon) return mapped;
+      return Object.freeze({
+        group: defArt || mapped.group,
+        icon: defIcon || mapped.icon || '',
+        pose: mapped.pose,
+        core: mapped.core,
+        rpg: mapped.rpg,
+        shotFrame: mapped.shotFrame,
+      });
+    }
+  }
+  // Editor-authored weapon with artId but no cosmetics table row.
+  if (defArt) {
+    return Object.freeze({
+      group: defArt,
+      icon: defIcon || '',
+      pose: 'standard',
+    });
   }
   return null;
 }
@@ -662,6 +691,25 @@ export function tickWeaponCoreVisual(unit, weaponId, dt) {
   unit._coreWhite += (target.white - unit._coreWhite) * k;
 }
 
+/** Fallback held-gun raster from Main Draw / gameplay art pool (Editor artId). */
+function poolHeldWeaponFrame(weaponId) {
+  const spec = weaponArtSpec(weaponId);
+  const group = (spec && spec.group) || '';
+  if (!group) return null;
+  const pool = getGameplayArtPool();
+  const entry = pool && pool.get(artPoolKeyWeapon(group));
+  if (!entry || !entry.image || !(entry.image.width > 0)) return null;
+  const fw = entry.frameW | 0;
+  const fh = entry.frameH | 0;
+  if (!(fw > 0) || !(fh > 0)) return null;
+  const ax = entry.anchorX != null ? entry.anchorX : fw / 2;
+  const ay = entry.anchorY != null ? entry.anchorY : fh / 2;
+  return {
+    img: entry.image,
+    layout: { x: -ax, y: -ay, w: fw, h: fh },
+  };
+}
+
 function drawHeldWeapon(ctx, unit, aim, r, rimX, rimY, zoom, lw, weaponId, isPlayer, cache, opts) {
   const art = getWeaponArt(weaponId);
   if (!art) return;
@@ -670,8 +718,19 @@ function drawHeldWeapon(ctx, unit, aim, r, rimX, rimY, zoom, lw, weaponId, isPla
   const rpgLoaded =
     btn && btn.rpg && heldAmmo(unit, opts) && heldAmmo(unit, opts).ammoInMag > 0;
   const imgKey = btn && btn.rpg ? (rpgLoaded ? 'rpg-loaded' : 'rpg-empty') : variant;
-  const img = imgKey ? getWeaponBtnImage(weaponId, imgKey) : null;
-  const layout = imgKey ? getWeaponBtnLayout(weaponId, imgKey) : null;
+  let img = imgKey ? getWeaponBtnImage(weaponId, imgKey) : null;
+  let layout = imgKey ? getWeaponBtnLayout(weaponId, imgKey) : null;
+  if ((!img || !layout) && btn && btn.group) {
+    img = getWeaponBtnImage(btn.group, imgKey || 'base') || img;
+    layout = getWeaponBtnLayout(btn.group, imgKey || 'base') || layout;
+  }
+  if (!img || !layout) {
+    const pooled = poolHeldWeaponFrame(weaponId);
+    if (pooled) {
+      img = pooled.img;
+      layout = pooled.layout;
+    }
+  }
   const kick = weaponRecoilKickPx(unit);
 
   if (img && layout) {

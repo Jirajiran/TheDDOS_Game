@@ -5,6 +5,7 @@ import {
 } from '../combat/areaTriggers.js';
 import {
   GAME_PACK,
+  L3_SIZE,
   PATH_SIZE,
   TEAM,
   defaultProjectileHitMask,
@@ -81,10 +82,40 @@ import {
   vehicleTurretArmed,
   VehicleTurretMode,
 } from './vehicle.js';
-import { turretAlignedForFire } from './vehicleDrive.js';
+import { normalizeAngle, turretAlignedForFire } from './vehicleDrive.js';
 import { blockTurretWorldPoints } from '../view/blockArt.js';
 import { getVehicleAnchors } from '../view/vehicleArt.js';
+import { getWeaponFirePivot } from '../view/weaponBtnArt.js';
 import { BULLET_ART_IDS } from '../assets/closedCatalog.js';
+import {
+  createEmptyMount,
+  FIRE_SYNC,
+  primaryWeaponId,
+} from '../editor/weaponMounts.js';
+
+/** SizeView-local Pivot_Fire → world offset (same facing contract as held-gun draw). */
+function firePivotWorldDelta(weapon, aimRad) {
+  if (!weapon) return null;
+  const local =
+    getWeaponFirePivot(weapon.id) ||
+    (weapon.artId ? getWeaponFirePivot(weapon.artId) : null) ||
+    (weapon.mountArtId ? getWeaponFirePivot(weapon.mountArtId) : null);
+  if (!local || !Number.isFinite(local.x) || !Number.isFinite(local.y)) {
+    return null;
+  }
+  const packOff =
+    GAME_PACK.unitVisualFacingOffsetRad != null
+      ? GAME_PACK.unitVisualFacingOffsetRad
+      : -Math.PI / 2;
+  const ang = (typeof aimRad === 'number' ? aimRad : 0) + packOff;
+  const scale = L3_SIZE / 64;
+  const cos = Math.cos(ang);
+  const sin = Math.sin(ang);
+  return {
+    x: (local.x * cos - local.y * sin) * scale,
+    y: (local.x * sin + local.y * cos) * scale,
+  };
+}
 
 /** Projectile art from weapon data — never by weapon id whitelist. */
 function resolveBulletArtId(weapon) {
@@ -174,11 +205,139 @@ function turretOwnerAt(block, point, index) {
   };
 }
 
-/** One shared weaponId — muzzle at every Pivot_turrent (or center). */
+function ensureHostMounts(host) {
+  if (!host) return [];
+  let mounts = Array.isArray(host.weaponMounts) ? host.weaponMounts : null;
+  if (!mounts || !mounts.length) {
+    const wid = host.weaponId || null;
+    mounts = wid ? [createEmptyMount({ weaponId: wid })] : [];
+    host.weaponMounts = mounts;
+  }
+  if (!Array.isArray(host.mountRuntime)) host.mountRuntime = [];
+  while (host.mountRuntime.length < mounts.length) {
+    host.mountRuntime.push({
+      aimRad:
+        typeof host.turretAimRad === 'number' ? host.turretAimRad : 0,
+      targetAimRad:
+        typeof host.turretTargetAimRad === 'number'
+          ? host.turretTargetAimRad
+          : 0,
+      fireCooldown: 0,
+    });
+  }
+  return mounts;
+}
+
+function clampAimToMountArc(aimRad, mount, hullFacingRad) {
+  const arc =
+    mount && mount.fireArcDeg != null ? Number(mount.fireArcDeg) : 360;
+  if (!(arc < 360)) return aimRad;
+  const base =
+    (hullFacingRad || 0) +
+    ((mount && mount.baseAimDeg != null ? Number(mount.baseAimDeg) : 0) *
+      Math.PI) /
+      180;
+  const half = (Math.max(0, arc) * 0.5 * Math.PI) / 180;
+  let d = normalizeAngle(aimRad - base);
+  if (d > Math.PI) d -= Math.PI * 2;
+  if (d < -Math.PI) d += Math.PI * 2;
+  if (d > half) d = half;
+  if (d < -half) d = -half;
+  return base + d;
+}
+
+function mountAimOf(host, index) {
+  const rt = host.mountRuntime && host.mountRuntime[index];
+  if (rt && typeof rt.aimRad === 'number') return rt.aimRad;
+  if (typeof host.turretAimRad === 'number') return host.turretAimRad;
+  return 0;
+}
+
+function fireOneMountShot(match, host, point, index, weapon, aim, ownerFactory) {
+  const delta = firePivotWorldDelta(weapon, aim);
+  const muzzle = delta
+    ? { x: point.x + delta.x, y: point.y + delta.y }
+    : point;
+  const owner = ownerFactory(host, muzzle, index);
+  if (weapon.projectileMode === 'CONTINUOUS_BEAM') {
+    if (ownerHasActiveBeam(match, owner.id, host.id != null ? host.id : -1)) {
+      return false;
+    }
+    spawnBeam(match, owner, weapon, aim);
+  } else {
+    spawnProjectile(match, owner, weapon, aim);
+  }
+  return true;
+}
+
+/** Fire armed mounts (simultaneous or staggered). */
+function spawnMountVolley(match, host, points, ownerFactory, opts) {
+  const mounts = ensureHostMounts(host);
+  const sync =
+    host.fireSyncMode === FIRE_SYNC.STAGGERED
+      ? FIRE_SYNC.STAGGERED
+      : FIRE_SYNC.SIMULTANEOUS;
+  const onlyIndex = opts && typeof opts.mountIndex === 'number' ? opts.mountIndex : -1;
+  const sharedAim = opts && typeof opts.aimRad === 'number' ? opts.aimRad : null;
+  let fired = 0;
+  let maxCd = 0;
+  const n = Math.max(points.length, mounts.length);
+  for (let i = 0; i < n; i++) {
+    if (onlyIndex >= 0 && i !== onlyIndex) continue;
+    const mount = mounts[i] || mounts[0];
+    const weaponId = (mount && mount.weaponId) || (i === 0 ? host.weaponId : null);
+    if (!weaponId) continue;
+    const weapon = getWeaponDef(weaponId);
+    if (!weapon) continue;
+    const point = points[i] || points[0];
+    if (!point) continue;
+    if (sync === FIRE_SYNC.STAGGERED) {
+      const rt = host.mountRuntime[i];
+      if (rt && rt.fireCooldown > 0) continue;
+    }
+    const aim =
+      sharedAim != null
+        ? clampAimToMountArc(sharedAim, mount, opts && opts.hullFacingRad)
+        : clampAimToMountArc(mountAimOf(host, i), mount, opts && opts.hullFacingRad);
+    if (fireOneMountShot(match, host, point, i, weapon, aim, ownerFactory)) {
+      fired += 1;
+      const cd =
+        weapon.projectileMode === 'CONTINUOUS_BEAM'
+          ? (weapon.beamDurationSec || 0) + (weapon.cooldownSec || 0)
+          : weapon.cooldownSec || 0.4;
+      if (cd > maxCd) maxCd = cd;
+      if (sync === FIRE_SYNC.STAGGERED && host.mountRuntime[i]) {
+        host.mountRuntime[i].fireCooldown = cd;
+      }
+      if (host.mountRuntime[i]) {
+        host.mountRuntime[i].aimRad = aim;
+      }
+    }
+  }
+  if (fired > 0) {
+    if (sync === FIRE_SYNC.SIMULTANEOUS) host.fireCooldown = maxCd;
+    host.turretAimRad =
+      host.mountRuntime[0] && typeof host.mountRuntime[0].aimRad === 'number'
+        ? host.mountRuntime[0].aimRad
+        : host.turretAimRad;
+    match.stats.shotsFired += fired;
+    const sfxId = primaryWeaponId(host) || host.weaponId;
+    if (sfxId) playWeaponSfx(sfxId);
+  }
+  return fired;
+}
+
+/** One shared weaponId — Pivot_turrent mount + Pivot_Fire muzzle (same as unit gun). */
 function spawnTurretVolley(match, block, weapon, aim) {
+  // Legacy single-weapon path still used by delayed muzzle lead.
   const points = blockTurretWorldPoints(block);
+  const delta = firePivotWorldDelta(weapon, aim);
   for (let i = 0; i < points.length; i++) {
-    spawnProjectile(match, turretOwnerAt(block, points[i], i), weapon, aim);
+    const p = points[i];
+    const muzzle = delta
+      ? { x: p.x + delta.x, y: p.y + delta.y }
+      : p;
+    spawnProjectile(match, turretOwnerAt(block, muzzle, i), weapon, aim);
   }
 }
 
@@ -332,6 +491,7 @@ function ignoresMag(weapon, opts) {
 }
 
 export function tryFire(match, unit) {
+  // Unarmed (empty hotbar / unit.weaponId null) → no shot, sfx, or muzzle FX.
   const { weapon, ammo } = getUnitWeaponAmmo(match, unit);
   if (!weapon) return;
   if ((unit.burstRemaining | 0) > 0) return;
@@ -473,18 +633,28 @@ export function tickMuzzleLead(match, dt) {
   }
 }
 
-/** Muzzle origin: arm pivot when unit visual ready, else body center + radius. */
+/** Muzzle origin: Pivot_Fire (SizeView space) when available; else arm pivot / rim. */
 function unitMuzzleOrigin(owner, aimRad) {
   const cos = Math.cos(aimRad);
   const sin = Math.sin(aimRad);
+  const ox = owner.x != null ? owner.x : owner.cx;
+  const oy = owner.y != null ? owner.y : owner.cy;
+  // Turret / vehicle pseudo-owners already sit on muzzle world point.
+  if (owner && (owner.fromTurret || owner.fromVehicle)) {
+    return { x: ox, y: oy };
+  }
+  const weaponId = owner && owner.weaponId;
+  const weapon = weaponId ? getWeaponDef(weaponId) : null;
+  const delta = firePivotWorldDelta(weapon, aimRad);
+  if (delta && Number.isFinite(ox) && Number.isFinite(oy)) {
+    return { x: ox + delta.x, y: oy + delta.y };
+  }
   const piv =
     owner && owner.role !== undefined ? getUnitArm1PivotWorld(owner) : null;
   if (piv && Number.isFinite(piv.x) && Number.isFinite(piv.y)) {
     const barrel = Math.max(10, (owner.radius || 20) * 0.45);
     return { x: piv.x + cos * barrel, y: piv.y + sin * barrel };
   }
-  const ox = owner.x != null ? owner.x : owner.cx;
-  const oy = owner.y != null ? owner.y : owner.cy;
   const muzzle = (owner.radius || 20) + 2;
   return { x: ox + cos * muzzle, y: oy + sin * muzzle };
 }
@@ -589,30 +759,33 @@ export function spawnBeam(match, owner, weapon, aimRad) {
 
 export function tryTurretFire(match, blockId, aimRad) {
   const block = getBlock(match, blockId);
-  if (!block || !block.alive || !block.weaponId) return;
-  if (block.fireCooldown > 0) return;
-  const weapon = getWeaponDef(block.weaponId);
-  if (!weapon) return;
+  if (!block || !block.alive) return;
+  const mounts = ensureHostMounts(block);
+  const armed = primaryWeaponId(block) || block.weaponId;
+  if (!armed && !mounts.some((m) => m && m.weaponId)) return;
+  if (
+    block.fireSyncMode !== FIRE_SYNC.STAGGERED &&
+    block.fireCooldown > 0
+  ) {
+    return;
+  }
   const aim =
     typeof aimRad === 'number'
       ? aimRad
       : typeof block.turretAimRad === 'number'
         ? block.turretAimRad
         : block.turretTargetAimRad || 0;
-
-  if (weapon.projectileMode === 'CONTINUOUS_BEAM') {
-    const points = blockTurretWorldPoints(block);
-    for (let i = 0; i < points.length; i++) {
-      const owner = turretOwnerAt(block, points[i], i);
-      if (ownerHasActiveBeam(match, owner.id, block.id)) continue;
-      spawnBeam(match, owner, weapon, aim);
-    }
-    const duration = weapon.beamDurationSec || 0;
-    block.fireCooldown = duration + (weapon.cooldownSec || 0);
-  } else {
-    scheduleTurretShot(match, block, weapon, aim);
-    block.fireCooldown = weapon.cooldownSec;
+  block.turretTargetAimRad = aim;
+  const points = blockTurretWorldPoints(block);
+  // Multi-mount path (also covers single shared weaponId).
+  if (mounts.length || points.length) {
+    spawnMountVolley(match, block, points, turretOwnerAt, { aimRad: aim });
+    return;
   }
+  const weapon = getWeaponDef(armed);
+  if (!weapon) return;
+  scheduleTurretShot(match, block, weapon, aim);
+  block.fireCooldown = weapon.cooldownSec;
   match.stats.shotsFired += 1;
   playWeaponSfx(weapon.id);
 }
@@ -623,9 +796,13 @@ export function decideTurretActions(match) {
   for (let i = 0; i < match.blocks.length; i++) {
     const b = match.blocks[i];
     if (!b.alive) continue;
-    const isArmed = b.isTurret || (b.isDefeatCondition && b.weaponId);
-    if (!isArmed || !b.weaponId) continue;
-    if (b.fireCooldown > 0) continue;
+    ensureHostMounts(b);
+    const armed = primaryWeaponId(b) || b.weaponId;
+    const isArmed = b.isTurret || (b.isDefeatCondition && armed);
+    if (!isArmed || !armed) continue;
+    if (b.fireSyncMode !== FIRE_SYNC.STAGGERED && b.fireCooldown > 0) {
+      continue;
+    }
 
     const cx = b.x + b.w / 2;
     const cy = b.y + b.h / 2;
@@ -645,6 +822,13 @@ export function decideTurretActions(match) {
     if (!best) continue;
     const aim = Math.atan2(best.y - cy, best.x - cx);
     b.turretTargetAimRad = aim;
+    const mounts = b.weaponMounts || [];
+    for (let m = 0; m < Math.max(1, mounts.length); m++) {
+      const mount = mounts[m] || createEmptyMount({ weaponId: armed });
+      if (mount.controlMode === 'MANUAL') continue;
+      const clamped = clampAimToMountArc(aim, mount, 0);
+      if (b.mountRuntime[m]) b.mountRuntime[m].targetAimRad = clamped;
+    }
     actions.push({
       type: ActionType.FIRE,
       turretBlockId: b.id,
@@ -658,12 +842,13 @@ function vehicleTurretWorldPoints(vehicle) {
   const anchors = getVehicleAnchors(
     vehicle.driverUnitId != null ? 'Driven' : 'Empty'
   );
+  // Pivot_turrent only — empty list if none (do not fire from seat/origin).
   const locals =
     anchors && anchors.turrets && anchors.turrets.length
       ? anchors.turrets
       : anchors && anchors.turret
         ? [anchors.turret]
-        : [{ x: 0, y: 0 }];
+        : [];
   const out = [];
   for (let i = 0; i < locals.length; i++) {
     out.push(vehicleAnchorWorld(vehicle, locals[i]));
@@ -684,13 +869,17 @@ function vehicleTurretOwnerAt(vehicle, point, index) {
   };
 }
 
-/** Fire vehicle gun — one shared weaponId from every Pivot_turrent. */
+/** Fire vehicle gun — Multi-Pivot mounts (legacy shared weaponId still works). */
 export function tryVehicleTurretFire(match, vehicleId, aimRad) {
   const vehicle = findVehicleById(match, vehicleId);
   if (!vehicleTurretArmed(vehicle)) return;
-  if (vehicle.fireCooldown > 0) return;
-  const weapon = getWeaponDef(vehicle.weaponId);
-  if (!weapon) return;
+  ensureHostMounts(vehicle);
+  if (
+    vehicle.fireSyncMode !== FIRE_SYNC.STAGGERED &&
+    vehicle.fireCooldown > 0
+  ) {
+    return;
+  }
   if (typeof aimRad === 'number') {
     vehicle.turretTargetAimRad = aimRad;
   }
@@ -709,27 +898,10 @@ export function tryVehicleTurretFire(match, vehicleId, aimRad) {
         ? want
         : vehicle.facingRad || 0;
   const points = vehicleTurretWorldPoints(vehicle);
-  if (weapon.projectileMode === 'CONTINUOUS_BEAM') {
-    for (let i = 0; i < points.length; i++) {
-      const owner = vehicleTurretOwnerAt(vehicle, points[i], i);
-      if (ownerHasActiveBeam(match, owner.id, -1)) continue;
-      spawnBeam(match, owner, weapon, aim);
-    }
-    const duration = weapon.beamDurationSec || 0;
-    vehicle.fireCooldown = duration + (weapon.cooldownSec || 0);
-  } else {
-    for (let i = 0; i < points.length; i++) {
-      spawnProjectile(
-        match,
-        vehicleTurretOwnerAt(vehicle, points[i], i),
-        weapon,
-        aim
-      );
-    }
-    vehicle.fireCooldown = weapon.cooldownSec || 0.4;
-  }
-  match.stats.shotsFired += 1;
-  playWeaponSfx(weapon.id);
+  spawnMountVolley(match, vehicle, points, vehicleTurretOwnerAt, {
+    aimRad: aim,
+    hullFacingRad: vehicle.facingRad || 0,
+  });
 }
 
 /**
@@ -742,8 +914,10 @@ export function decideVehicleTurretActions(match) {
   const units = match.pools.units;
   for (let i = 0; i < list.length; i++) {
     const v = list[i];
-    if (!vehicleTurretArmed(v) || !v.weaponId) continue;
-    if (v.fireCooldown > 0) continue;
+    ensureHostMounts(v);
+    const armed = primaryWeaponId(v) || v.weaponId;
+    if (!vehicleTurretArmed(v) || !armed) continue;
+    if (v.fireSyncMode !== FIRE_SYNC.STAGGERED && v.fireCooldown > 0) continue;
     const driver = units[v.driverUnitId];
     const playerDriven = driver && driver.role === 'player';
     if (playerDriven && v.turretMode === VehicleTurretMode.MANUAL) continue;
@@ -764,6 +938,19 @@ export function decideVehicleTurretActions(match) {
     if (!best) continue;
     const aim = Math.atan2(best.y - v.y, best.x - v.x);
     v.turretTargetAimRad = aim;
+    const mounts = v.weaponMounts || [];
+    for (let m = 0; m < Math.max(1, mounts.length); m++) {
+      const mount = mounts[m] || createEmptyMount({ weaponId: armed });
+      if (
+        playerDriven &&
+        (mount.controlMode === 'MANUAL' ||
+          v.turretMode === VehicleTurretMode.MANUAL)
+      ) {
+        continue;
+      }
+      const clamped = clampAimToMountArc(aim, mount, v.facingRad || 0);
+      if (v.mountRuntime[m]) v.mountRuntime[m].targetAimRad = clamped;
+    }
     // Only emit FIRE when barrel is on target — else keep slewing.
     if (!turretAlignedForFire(v, aim)) continue;
     actions.push({
@@ -791,6 +978,26 @@ export function updateCooldowns(match, dt) {
     const b = match.blocks[i];
     if (!b.alive) continue;
     if (b.fireCooldown > 0) b.fireCooldown = Math.max(0, b.fireCooldown - dt);
+    const rts = b.mountRuntime;
+    if (rts) {
+      for (let m = 0; m < rts.length; m++) {
+        if (rts[m] && rts[m].fireCooldown > 0) {
+          rts[m].fireCooldown = Math.max(0, rts[m].fireCooldown - dt);
+        }
+      }
+    }
+  }
+  const vehicles = match.vehicles || [];
+  for (let i = 0; i < vehicles.length; i++) {
+    const v = vehicles[i];
+    if (!v) continue;
+    const rts = v.mountRuntime;
+    if (!rts) continue;
+    for (let m = 0; m < rts.length; m++) {
+      if (rts[m] && rts[m].fireCooldown > 0) {
+        rts[m].fireCooldown = Math.max(0, rts[m].fireCooldown - dt);
+      }
+    }
   }
 }
 

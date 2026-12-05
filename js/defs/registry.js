@@ -396,7 +396,9 @@ export function getCraftCategories() {
 
 export function getCraftRecipeById(recipeId) {
   for (let i = 0; i < CRAFT_RECIPES.length; i++) {
-    if (CRAFT_RECIPES[i].id === recipeId) return CRAFT_RECIPES[i];
+    const r = CRAFT_RECIPES[i];
+    if (r.disabled || r.enabled === false) continue;
+    if (r.id === recipeId) return r;
   }
   return null;
 }
@@ -404,7 +406,9 @@ export function getCraftRecipeById(recipeId) {
 export function getCraftRecipesByCategory(category) {
   const out = [];
   for (let i = 0; i < CRAFT_RECIPES.length; i++) {
-    if (CRAFT_RECIPES[i].category === category) out.push(CRAFT_RECIPES[i]);
+    const r = CRAFT_RECIPES[i];
+    if (r.disabled || r.enabled === false) continue;
+    if (r.category === category) out.push(r);
   }
   return out;
 }

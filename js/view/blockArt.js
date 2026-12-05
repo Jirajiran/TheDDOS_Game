@@ -5,10 +5,12 @@
 
 import { BLOCK_ART_FILE, BLOCK_ART_IDS } from '../assets/closedCatalog.js';
 import { L3_SIZE } from '../config.js';
-import { idMatchesBase, stripFlSuffix } from './vehicleArt.js';
+import { idMatchesBase, pivotMarkerLocal, stripFlSuffix } from './vehicleArt.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const BLOCK_SVG_URL = BLOCK_ART_FILE + '?v=20261126e';
+function blockSvgUrl() {
+  return BLOCK_ART_FILE() + '?v=20261126e';
+}
 
 /** @type {Map<string, { pivots: {x:number,y:number}[], sizeSide: number, sizeBox: object|null, origin: object|null, img: HTMLImageElement|null, layout: object|null }>} */
 const _anchors = new Map();
@@ -168,8 +170,8 @@ async function collectGroupArt(sourceDoc, defs, groupId) {
   const sizeBox = probed.union;
   const oneSide = probed.oneSide > 0 ? probed.oneSide : 64;
   const frame = boxInSpace(clone, space, svg);
-  let pivots = findAllByBase(clone, 'Pivot_turrent').map(localOffset);
-  if (!pivots.length) pivots = findAllByBase(clone, 'Pivot_Turret').map(localOffset);
+  let pivots = findAllByBase(clone, 'Pivot_turrent').map(pivotMarkerLocal);
+  if (!pivots.length) pivots = findAllByBase(clone, 'Pivot_Turret').map(pivotMarkerLocal);
 
   const hideList = clone.querySelectorAll('[id]');
   for (let i = 0; i < hideList.length; i++) {
@@ -242,7 +244,7 @@ export function preloadBlockArt() {
     _anchors.clear();
     let text = '';
     try {
-      const res = await fetch(BLOCK_SVG_URL);
+      const res = await fetch(blockSvgUrl());
       if (!res.ok) return;
       text = await res.text();
     } catch (e) {

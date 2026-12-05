@@ -536,11 +536,16 @@ export function createApp(dom) {
         hub.reportLoadProgress(98, 'Main menu…');
         await mainMenuUi.mountSvg();
       }
-      if (mainMenuUi && mainMenuUi.isReady() && isUnitVisualReady()) {
+      if (
+        mainMenuUi &&
+        mainMenuUi.isReady() &&
+        mainMenuUi.state.svgRoot &&
+        isUnitVisualReady()
+      ) {
         try {
           await injectMenuSkinPreviews(mainMenuUi.state.svgRoot);
         } catch (_) {
-          /* preview optional */
+          /* preview optional — DOM shell has no svgRoot */
         }
       }
       hub.reportLoadProgress(100, 'Ready');

@@ -343,6 +343,28 @@ export function sanitizeMapDocCore(rawDoc) {
   } else if (!doc.tacticalMeta.blockSize) {
     doc.tacticalMeta.blockSize = BLOCK_SIZE;
   }
+  if (doc.themeId != null && doc.themeId !== '') {
+    doc.themeId = String(doc.themeId);
+  }
+  // Create / sanitize always seeds 2 teams (Player + Enemy) when blank.
+  if (!Array.isArray(doc.teams) || doc.teams.length === 0) {
+    doc.teams = [
+      {
+        id: 1,
+        name: 'Team 1',
+        role: 'player',
+        hostileTo: [2],
+        allyTo: [],
+      },
+      {
+        id: 2,
+        name: 'Team 2',
+        role: 'enemy',
+        hostileTo: [1],
+        allyTo: [],
+      },
+    ];
+  }
   return doc;
 }
 
@@ -353,6 +375,26 @@ export function createDefaultMapDocCore(name, cols, rows, opts) {
     throw new Error('Path grid must be 1 to 8 on each side');
   }
   const base = opts && typeof opts === 'object' ? opts : {};
+  const defaultTeams = [
+    {
+      id: 1,
+      name: 'Team 1',
+      role: 'player',
+      hostileTo: [2],
+      allyTo: [],
+    },
+    {
+      id: 2,
+      name: 'Team 2',
+      role: 'enemy',
+      hostileTo: [1],
+      allyTo: [],
+    },
+  ];
+  const teams =
+    base.teams !== undefined
+      ? base.teams
+      : defaultTeams;
   return sanitizeMapDocCore({
     kind: 'theddos-map',
     version: '1',
@@ -370,7 +412,7 @@ export function createDefaultMapDocCore(name, cols, rows, opts) {
     items: base.items || {},
     skills: base.skills || {},
     rules: base.rules || {},
-    teams: base.teams,
+    teams: teams,
     damageMatrix: base.damageMatrix,
     navGraph: { nodes: [], edges: [] },
     tacticalWaypoints: [],

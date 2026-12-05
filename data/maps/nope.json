@@ -1,0 +1,21 @@
+{
+  "kind": "theddos-map",
+  "version": "1",
+  "name": "nope",
+  "pathCols": 3,
+  "pathRows": 3,
+  "pathLocked": true,
+  "areas": [],
+  "placedObjects": [],
+  "spawns": [],
+  "playerSpawns": [],
+  "playerFriendlyFire": false,
+  "units": {},
+  "weapons": {},
+  "items": {},
+  "skills": {},
+  "rules": { "gameMode": "FLAT_SURVIVAL" },
+  "navGraph": { "nodes": [], "edges": [] },
+  "tacticalWaypoints": [],
+  "tacticalMeta": { "blockSize": 64, "bakedAt": null }
+}

@@ -127,7 +127,7 @@ export function ensurePlayerSpawns(doc) {
   host.areaId = keptAreaId(doc, host.areaId);
   const used = {};
   let hostTeam = host.team | 0;
-  if (!teamIds.length || teamIds.indexOf(hostTeam) < 0) hostTeam = teamIds[0] || 1;
+  if (!teamIds.length || teamIds.indexOf(hostTeam) < 0) hostTeam = teamIds[0] || 0;
   host.team = hostTeam;
   const maxPlayers = teamIds.length || 1;
   const nextPlayers = [];

@@ -11,7 +11,9 @@ import {
   buildCatalogListPicker,
   formatCatalogId,
   getFieldHelp,
+  openUnitFullSettingsOverlay,
   renderRecord,
+  syncUnitExtendedIfOpen,
   unionShape,
   toReadableLabel,
 } from './recordForm.js';
@@ -28,6 +30,7 @@ import {
 } from './sheetForm.js';
 import { scheduleMapVisibleInsets } from './mapView.js';
 import {
+  clearPreviewPool,
   countTurretPivots,
   ensureArtGroupPoolEntry,
   ensureStructurePoolEntry,
@@ -38,6 +41,7 @@ import {
   heldLoadout,
   heldWeaponId,
   mountPoolPreview,
+  promoteSheetRecordToMainPool,
   recordSwatch,
   resolveBlockArtId,
   weaponRecordOf,
@@ -52,6 +56,7 @@ import { GAME_PACK } from '../defs/gamePack.js';
 import {
   artIdsForCategory,
   BULLET_ART_IDS,
+  listIconArtIds,
   listWeaponShotFrameArtIds,
   listWeaponTurretArtIds,
   modelIdsForCategory,
@@ -418,35 +423,51 @@ function appendTabBar(root, api) {
   }
 }
 
-export function renderPanel(root, api) {
-  const prevRail = root.querySelector('.editor-rail');
-  const prevSettings = root.querySelector('.editor-settings');
-  const railScroll = prevRail ? prevRail.scrollTop : 0;
-  const settingsScroll = prevSettings ? prevSettings.scrollTop : 0;
-  const doc = api.getDoc();
-  root.replaceChildren();
-  appendTabBar(root, api);
+let panelRendering = false;
+let panelRefreshQueued = false;
 
-  const tab = api.getTab();
-  const kind = itemKindOf(tab);
-  const bench = document.createElement('div');
-  bench.className = 'editor-bench';
-  bench.appendChild(renderRail(api, doc, tab));
-  const settings = document.createElement('div');
-  settings.className = 'editor-settings';
-  if (tab === 'area') renderArea(settings, api, doc);
-  else if (tab === 'spawn') renderSpawns(settings, api, doc);
-  else if (tab === 'unit') renderSheet(settings, api, doc, doc.units, 'unitId', 'Unit');
-  else if (tab === 'weapon') renderGear(settings, api, doc);
-  else if (kind) renderSheet(settings, api, doc, doc.items, 'itemId', 'Item');
-  else if (tab === 'skill') renderSkillSheet(settings, api, doc);
-  else renderRules(settings, api, doc);
-  bench.appendChild(settings);
-  root.appendChild(bench);
-  const rail = bench.querySelector('.editor-rail');
-  if (rail) rail.scrollTop = railScroll;
-  settings.scrollTop = settingsScroll;
-  fitPreviewArt(root);
+export function renderPanel(root, api) {
+  // Mid-build bake/onReady must not nest another renderPanel (was stacking 100s of benches).
+  if (panelRendering) {
+    panelRefreshQueued = true;
+    return;
+  }
+  panelRendering = true;
+  try {
+    do {
+      panelRefreshQueued = false;
+      const prevRail = root.querySelector('.editor-rail');
+      const prevSettings = root.querySelector('.editor-settings');
+      const railScroll = prevRail ? prevRail.scrollTop : 0;
+      const settingsScroll = prevSettings ? prevSettings.scrollTop : 0;
+      const doc = api.getDoc();
+      root.replaceChildren();
+      appendTabBar(root, api);
+
+      const tab = api.getTab();
+      const kind = itemKindOf(tab);
+      const bench = document.createElement('div');
+      bench.className = 'editor-bench';
+      bench.appendChild(renderRail(api, doc, tab));
+      const settings = document.createElement('div');
+      settings.className = 'editor-settings';
+      if (tab === 'area') renderArea(settings, api, doc);
+      else if (tab === 'spawn') renderSpawns(settings, api, doc);
+      else if (tab === 'unit') renderSheet(settings, api, doc, doc.units, 'unitId', 'Unit');
+      else if (tab === 'weapon') renderGear(settings, api, doc);
+      else if (kind) renderSheet(settings, api, doc, doc.items, 'itemId', 'Item');
+      else if (tab === 'skill') renderSkillSheet(settings, api, doc);
+      else renderRules(settings, api, doc);
+      bench.appendChild(settings);
+      root.appendChild(bench);
+      const rail = bench.querySelector('.editor-rail');
+      if (rail) rail.scrollTop = railScroll;
+      settings.scrollTop = settingsScroll;
+      fitPreviewArt(root);
+    } while (panelRefreshQueued);
+  } finally {
+    panelRendering = false;
+  }
 }
 
 /** Resolve Trail/catalog target — WEAPON items use weapon art, not color swatch. */
@@ -550,13 +571,20 @@ function fillCatalogPreview(trayEl, api, kind, templateId) {
   if (!def) return;
 
   // Trail-only bake refresh — never renderPanel (keeps Settings picker open).
+  let trailFilling = false;
   const trailReady = () => {
+    if (trailFilling) return;
     if (
       trailClaim.source &&
       trailClaim.kind === kind &&
       trailClaim.templateId === templateId
     ) {
-      fillCatalogPreview(trayEl, api, kind, templateId);
+      trailFilling = true;
+      try {
+        fillCatalogPreview(trayEl, api, kind, templateId);
+      } finally {
+        trailFilling = false;
+      }
     }
   };
 
@@ -568,7 +596,9 @@ function fillCatalogPreview(trayEl, api, kind, templateId) {
   title.textContent = 'Preview · ' + formatCatalogId(templateId);
   header.appendChild(title);
   panel.appendChild(header);
-  panel.appendChild(previewFor(api, previewKey, def, { onReady: trailReady }));
+  panel.appendChild(
+    previewFor(api, previewKey, def, { onReady: trailReady, trail: true })
+  );
   const stats = previewStatusBlock(api, previewKey, def);
   if (stats) panel.appendChild(stats);
   const note = document.createElement('p');
@@ -1797,6 +1827,10 @@ function renderSheet(body, api, doc, map, selectedKey) {
   if (current) api.setSheetId(selectedKey, current);
   const record = rows.find((row) => row.id === (api.getSheetId(selectedKey) || current));
   if (!record) {
+    clearPreviewPool(api.getPack ? api.getPack() : null);
+    previewOwnerKey = '';
+    previewGeneration += 1;
+    body.appendChild(emptyPreviewFrame());
     const note = document.createElement('p');
     note.className = 'editor-note';
     note.textContent = 'Add an id from the side tabs. It uses the same template as the others.';
@@ -1831,6 +1865,8 @@ function renderSheet(body, api, doc, map, selectedKey) {
       return item && item.kind === 'WEAPON' ? 1 : 0;
     },
     unitLayout: selectedKey === 'unitId',
+    /** Side Settings = compact Quick Inspector; full form is Extended modal. */
+    unitQuick: selectedKey === 'unitId',
     weaponLoadout: (itemId) => {
       if (!itemId) return false;
       const item = doc.items && doc.items[itemId];
@@ -1855,6 +1891,12 @@ function renderSheet(body, api, doc, map, selectedKey) {
       api.touch();
       renderPanel(api.panelRoot(), api);
     },
+    promoteArt: (key, row) => {
+      const pack = api.getPack ? api.getPack() : null;
+      promoteSheetRecordToMainPool(pack, doc, key, row, () => {
+        if (api.paint) api.paint();
+      });
+    },
     afterApply: selectedKey === 'weaponId' ? (row) => {
       if (row.kind === 'TOOL') {
         const prev = row.id;
@@ -1876,6 +1918,10 @@ function renderSheet(body, api, doc, map, selectedKey) {
     touch: (structural) => {
       api.touch();
       api.paint();
+      // Keep open Extended modal in sync with side Quick Inspector edits.
+      if (selectedKey === 'unitId') {
+        syncUnitExtendedIfOpen({ remountForm: !!structural });
+      }
       if (structural) renderPanel(api.panelRoot(), api);
     },
     remove: () => {
@@ -1896,6 +1942,18 @@ function renderSheet(body, api, doc, map, selectedKey) {
     },
     trailRelease: () => releaseTrailClaim('settings', api),
     getDoc: () => doc,
+    getPack: () => (api.getPack ? api.getPack() : null),
+    /** Mount unit composite into an element (Extended Settings / side preview). */
+    mountUnitPreview: (unitRecord, boxEl) => {
+      if (!boxEl || !unitRecord) return;
+      const pack = api.getPack ? api.getPack() : null;
+      const docNow = api.getDoc ? api.getDoc() : doc;
+      const paint = (entry) => {
+        if (entry) mountEntryIntoPreviewBox(boxEl, entry);
+      };
+      const pooled = ensureUnitPoolEntry(pack, docNow, unitRecord, paint);
+      if (pooled) paint(pooled);
+    },
   };
   if (selectedKey !== 'unitId') {
     renderTyped(body, selectedKey, record, ctx);
@@ -2190,6 +2248,8 @@ function choiceIds(doc, key, current, record, selectedKey) {
     } else {
       ids = artIdsForCategory(category, record || {});
     }
+  } else if (key === 'iconId') {
+    ids = listIconArtIds();
   } else if (key === 'bulletArtId') {
     ids = BULLET_ART_IDS.slice();
   } else if (key === 'shotFrameArtId') {
@@ -2314,8 +2374,56 @@ function rewriteRefs(node, prev, next) {
   }
 }
 
+/** Tracks which sheet record owns Preview Pool; change clears stale Draft bakes. */
+let previewOwnerKey = '';
+/** Bumps only when Settings current owner changes — same current keeps waiters alive. */
+let previewGeneration = 0;
+
+function emptyPreviewFrame() {
+  return previewFrame().wrap;
+}
+
+/** Mount (or replace) pool sprite inside an existing preview box. */
+function mountEntryIntoPreviewBox(box, entry) {
+  if (!box || !entry) return false;
+  const prev = box.querySelectorAll('img.editor-pool-sprite');
+  for (let i = 0; i < prev.length; i++) prev[i].remove();
+  const img = mountPoolPreview(entry);
+  if (!img) return false;
+  box.appendChild(img);
+  return true;
+}
+
 function previewFor(api, key, record, opts) {
-  const onReady = (opts && opts.onReady) || refreshWhenReady(api);
+  const pack = api.getPack ? api.getPack() : null;
+  const isTrail = !!(opts && opts.trail);
+  const owner = record && record.id ? key + ':' + record.id : '';
+  // Trail hover must not wipe Draft Preview Pool for the Settings current.
+  if (!isTrail) {
+    if (owner !== previewOwnerKey) {
+      clearPreviewPool(pack);
+      previewOwnerKey = owner;
+      previewGeneration += 1;
+    }
+  }
+  const gen = previewGeneration;
+  const ownerAtStart = previewOwnerKey;
+  if (!record && key !== 'artGroup') {
+    if (!isTrail) {
+      clearPreviewPool(pack);
+      previewOwnerKey = '';
+      previewGeneration += 1;
+    }
+    return emptyPreviewFrame();
+  }
+  const baseReady = (opts && opts.onReady) || refreshWhenReady(api);
+  const onReady = (entry) => {
+    // Drop only when Settings current owner changed (not every re-render).
+    if (!isTrail && (gen !== previewGeneration || ownerAtStart !== previewOwnerKey)) {
+      return;
+    }
+    if (baseReady) baseReady(entry);
+  };
   if (key === 'artGroup') {
     return artGroupPoolPreview(api, record && record.artId, record, onReady);
   }
@@ -2368,21 +2476,36 @@ function previewFor(api, key, record, opts) {
 
 /** Attach pool sprite or swatch; refresh panel when lazy-bake finishes. */
 function attachPoolPreview(api, frame, entry) {
-  if (entry) {
-    const img = mountPoolPreview(entry);
-    if (img) frame.box.appendChild(img);
-  }
+  if (entry) mountEntryIntoPreviewBox(frame.box, entry);
   return frame.wrap;
 }
 
+let panelRefreshScheduled = false;
+
 function refreshWhenReady(api) {
-  return () => {
-    // If a Settings/tools catalog picker is open, only refresh Trail.
+  return (entry) => {
+    // Picker open: refresh Trail, and still paint Settings current preview (do not swallow).
     if (trailClaim.source === 'settings' || trailClaim.source === 'tools') {
       refreshTrail(api);
+      const root = api.panelRoot ? api.panelRoot() : null;
+      const box = root && root.querySelector('.editor-settings .editor-preview-box');
+      if (entry && box) {
+        mountEntryIntoPreviewBox(box, entry);
+        return;
+      }
+      // Cache landed but no entry arg — soft remount via panel refresh coalesce.
+    }
+    if (!api.refreshPanel) return;
+    // Always defer + coalesce — sync refresh mid-renderPanel used to append duplicate benches.
+    if (panelRefreshScheduled || panelRendering) {
+      panelRefreshQueued = true;
       return;
     }
-    if (api.refreshPanel) api.refreshPanel();
+    panelRefreshScheduled = true;
+    void Promise.resolve().then(() => {
+      panelRefreshScheduled = false;
+      if (api.refreshPanel) api.refreshPanel();
+    });
   };
 }
 
@@ -2424,9 +2547,13 @@ function structurePoolPreview(api, record, onReady) {
   const ready = onReady || refreshWhenReady(api);
   const entry = ensureStructurePoolEntry(pack, doc, record, ready);
   if (entry) return attachPoolPreview(api, frame, entry);
-  // Still baking — show nothing until refresh (avoid live SVG).
+  // No art yet / still baking: swatch only. Never call structurePreview here —
+  // that used to recurse (structurePreview → structurePoolPreview) and freeze Add.
   if (!resolveBlockArtId(record) && !(record && record.weaponId)) {
-    return structurePreview(api, record);
+    const swatch = document.createElement('div');
+    swatch.className = 'editor-preview-swatch';
+    swatch.style.background = cssColor(recordSwatch(record));
+    frame.box.appendChild(swatch);
   }
   return frame.wrap;
 }
@@ -2434,6 +2561,14 @@ function structurePoolPreview(api, record, onReady) {
 /** Vehicle: hull + unit + weapon → pixel. */
 function vehicleCompositePreview(api, record, onReady) {
   const frame = previewFrame();
+  const artId = record && typeof record.artId === 'string' ? record.artId.trim() : '';
+  if (!artId) {
+    const swatch = document.createElement('div');
+    swatch.className = 'editor-preview-swatch';
+    swatch.style.background = cssColor(recordSwatch(record));
+    frame.box.appendChild(swatch);
+    return frame.wrap;
+  }
   const pack = api.getPack ? api.getPack() : null;
   const doc = api.getDoc ? api.getDoc() : null;
   const ready = onReady || refreshWhenReady(api);
@@ -2509,16 +2644,31 @@ function previewStatusLines(api, key, record) {
   if (record.armorType) pushStat(lines, 'Armor', record.armorType);
   if (cat === 'Turret' || record.isTurret || cat === 'Base' || cat === 'Vehicle') {
     pushStat(lines, 'Type', cat === 'Vehicle' ? 'Vehicle' : cat === 'Base' ? 'Base' : 'Turret');
-    if (record.weaponId) {
-      pushStat(lines, 'Weapon', record.weaponId);
-      const w = weaponRecordOf(doc, record.weaponId);
+    const mountWeapons = Array.isArray(record.weaponMounts)
+      ? record.weaponMounts.filter((m) => m && m.weaponId).map((m) => m.weaponId)
+      : [];
+    const wid = record.weaponId || mountWeapons[0];
+    if (wid) {
+      pushStat(
+        lines,
+        'Weapon',
+        mountWeapons.length > 1 ? mountWeapons.join(', ') : wid
+      );
+      const w = weaponRecordOf(doc, wid);
       if (w && w.baseDamage != null) pushStat(lines, 'Damage', w.baseDamage);
       if (w && w.cooldownSec != null) pushStat(lines, 'Cooldown', w.cooldownSec + 's');
     }
+    if (record.fireSyncMode) pushStat(lines, 'Fire sync', record.fireSyncMode);
     if (record.detectRadius != null) pushStat(lines, 'Detect', record.detectRadius);
     if (record.artId && api.getPack) {
       const pivots = countTurretPivots(api.getPack(), record.artId);
-      if (pivots > 0) pushStat(lines, 'Turret pivots', pivots + ' (shared)');
+      if (pivots > 0) {
+        pushStat(
+          lines,
+          'Turret pivots',
+          pivots + (pivots > 1 ? ' (multi-mount)' : ' (single)')
+        );
+      }
     }
     if (record.footprint) {
       const fp = record.footprint;
@@ -2553,9 +2703,23 @@ function previewStatusBlock(api, key, record) {
   return box;
 }
 
-function previewFrame() {
+function previewFrame(opts) {
   const wrap = document.createElement('div');
   wrap.className = 'editor-preview';
+  if (opts && opts.expand) {
+    const bar = document.createElement('div');
+    bar.className = 'editor-preview-toolbar';
+    const expand = document.createElement('button');
+    expand.type = 'button';
+    expand.className = 'editor-btn-dark editor-preview-expand';
+    expand.textContent = 'Expand';
+    expand.title = 'Open Unit Extended Settings (full form)';
+    expand.addEventListener('click', () => {
+      if (opts.onExpand) opts.onExpand();
+    });
+    bar.appendChild(expand);
+    wrap.appendChild(bar);
+  }
   const box = document.createElement('div');
   box.className = 'editor-preview-box';
   wrap.appendChild(box);
@@ -2572,31 +2736,59 @@ function colorPreview(color) {
 }
 
 function fitPreviewArt(root) {
+
   const svgs = root.querySelectorAll('.editor-preview-box svg');
+
   for (let i = 0; i < svgs.length; i++) {
+
     const svg = svgs[i];
+
     if (svg.getAttribute('data-snap') === 'kept') continue;
+
     const host = svg.querySelector('g');
+
     let box = null;
+
     if (host) {
+
       try {
+
         box = host.getBBox();
+
       } catch (err) {
+
         box = null;
+
       }
+
     }
+
     const pad = 4;
+
     if (box && box.width > 0 && box.height > 0) {
+
       svg.setAttribute(
+
         'viewBox',
+
         (box.x - pad) + ' ' + (box.y - pad) + ' ' + (box.width + pad * 2) + ' ' + (box.height + pad * 2)
+
       );
+
     } else {
+
       svg.setAttribute('viewBox', '-120 -120 360 360');
+
     }
+
     svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+
   }
+
 }
+
+
+
 
 function previewCaption(text) {
   const note = document.createElement('p');
@@ -2655,16 +2847,91 @@ function unitCaption(doc, record) {
   return 'Slot ' + (held.index + 1) + ': ' + itemId + ' · ' + wearLine(doc, held.list);
 }
 
+/** Build form ctx so Expand / Extended Settings can edit the full unit form. */
+function unitSettingsCtx(api, doc) {
+  const docNow = () => (api.getDoc ? api.getDoc() : doc);
+  return {
+    getDoc: docNow,
+    getPack: () => (api.getPack ? api.getPack() : null),
+    armorTypes: armorTypeNames(docNow()),
+    damageTypes: damageTypeNames(docNow()),
+    choices: (key, current) => {
+      const d = docNow();
+      const map = d && d.units;
+      const rows = map ? Object.keys(map).map((k) => map[k]) : [];
+      const record = rows.find((row) => row && row.id === current) || rows[0] || {};
+      return choiceIds(d, key, current, record, 'unitId');
+    },
+    canWear: (itemId) => {
+      const d = docNow();
+      const item = d.items && d.items[itemId];
+      if (!item) return false;
+      const kind = String(item.kind || '');
+      const itemKind = String(item.itemKind || '');
+      if (kind === 'ARMOR' || kind === 'SHIELD') return true;
+      return (
+        kind === 'Helmet' ||
+        kind === 'Vest' ||
+        kind === 'Shield' ||
+        kind === 'Shield Energy' ||
+        itemKind === 'Helmet' ||
+        itemKind === 'Vest' ||
+        itemKind === 'Shield' ||
+        itemKind === 'Shield Energy'
+      );
+    },
+    stackCap: (itemId) => {
+      const d = docNow();
+      const item = d.items && d.items[itemId];
+      return item && item.kind === 'WEAPON' ? 1 : 0;
+    },
+    weaponLoadout: (itemId) => {
+      if (!itemId) return false;
+      const d = docNow();
+      const item = d.items && d.items[itemId];
+      if (item && item.kind === 'WEAPON') return true;
+      return !!(d.weapons && d.weapons[itemId] && (!item || item.kind === 'WEAPON'));
+    },
+    trailPreview: (kind, templateId) => {
+      if (!templateId) return;
+      renderCatalogTrailPreview(
+        document.getElementById('editor-placed-tray'),
+        api,
+        kind,
+        templateId,
+        'settings'
+      );
+    },
+    trailRelease: () => releaseTrailClaim('settings', api),
+    mountUnitPreview: (unitRecord, boxEl) => {
+      if (!boxEl || !unitRecord) return;
+      const pack = api.getPack ? api.getPack() : null;
+      const paint = (entry) => {
+        if (entry) mountEntryIntoPreviewBox(boxEl, entry);
+      };
+      const pooled = ensureUnitPoolEntry(pack, docNow(), unitRecord, paint);
+      if (pooled) paint(pooled);
+    },
+    touch: (structural) => {
+      api.touch();
+      api.paint();
+      syncUnitExtendedIfOpen({ remountForm: !!structural });
+      if (structural && api.refreshPanel) api.refreshPanel();
+    },
+  };
+}
+
+/** Settings + Trail/placed: same ensureUnitPoolEntry → modelHoldNodes layer stack. */
 function unitPreview(api, record, onReady) {
-  const frame = previewFrame();
-  const pack = api.getPack ? api.getPack() : null;
   const doc = api.getDoc ? api.getDoc() : null;
+  const frame = previewFrame({
+    expand: true,
+    onExpand: () => openUnitFullSettingsOverlay(record, unitSettingsCtx(api, doc)),
+  });
+  const pack = api.getPack ? api.getPack() : null;
   const ready = onReady || refreshWhenReady(api);
   const pooled = ensureUnitPoolEntry(pack, doc, record, ready);
-  if (pooled) {
-    const img = mountPoolPreview(pooled);
-    if (img) frame.box.appendChild(img);
-  }
+  if (pooled) mountEntryIntoPreviewBox(frame.box, pooled);
   frame.wrap.appendChild(previewCaption(unitCaption(doc, record)));
   return frame.wrap;
 }
@@ -2697,7 +2964,7 @@ function nextTeamId(teams) {
 }
 
 function resizeTeams(teams, count) {
-  const n = Math.max(1, Math.min(TEAM_ROW_CAP, count | 0));
+  const n = Math.max(0, Math.min(TEAM_ROW_CAP, count | 0));
   while (teams.length > n) teams.pop();
   while (teams.length < n) {
     const id = nextTeamId(teams);
@@ -2769,16 +3036,16 @@ function renderRelationGroup(body, teams, api, key, otherKey, activeClass, title
 
 function renderPlayerRules(body, api, doc) {
   if (!Array.isArray(doc.teams)) doc.teams = [];
-  if (doc.teams.length < 1 || doc.teams.length > TEAM_ROW_CAP) {
-    resizeTeams(doc.teams, doc.teams.length < 1 ? 1 : TEAM_ROW_CAP);
+  if (doc.teams.length > TEAM_ROW_CAP) {
+    resizeTeams(doc.teams, TEAM_ROW_CAP);
   }
   const countInput = document.createElement('input');
   countInput.type = 'number';
-  countInput.min = '1';
+  countInput.min = '0';
   countInput.max = String(TEAM_ROW_CAP);
   countInput.value = String(doc.teams.length);
   countInput.addEventListener('change', () => {
-    const next = Math.max(1, Math.min(TEAM_ROW_CAP, countInput.value | 0));
+    const next = Math.max(0, Math.min(TEAM_ROW_CAP, countInput.value | 0));
     countInput.value = String(next);
     resizeTeams(doc.teams, next);
     api.touch();

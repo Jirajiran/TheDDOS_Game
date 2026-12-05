@@ -3,21 +3,30 @@
  * SizeView = size reference. Ignore trailing _FL… when matching base names.
  */
 
-import { VEHICLE_ART_FILE } from '../assets/closedCatalog.js';
+import {
+  VEHICLE_ART_FILE,
+  VEHICLE_ART_STATES,
+  normalizeVehicleArtBase,
+  vehicleStateArtGroupId,
+} from '../assets/closedCatalog.js';
 import { GAME_PACK } from '../defs/gamePack.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const VEHICLE_SVG_URL = VEHICLE_ART_FILE + '?v=20261126a';
+function vehicleSvgUrl() {
+  return VEHICLE_ART_FILE() + '?v=20261126a';
+}
 
-/** Art state → group id in VehicleArt.svg */
-export const VEHICLE_STATE_GROUPS = Object.freeze({
-  Driven: 'Vehicle_ArmorCar_1_Driven',
-  Empty: 'Vehicle_ArmorCar_1_Empty',
-  Mobility: 'Vehicle_ArmorCar_1_Mobility',
-  Broken: 'Vehicle_ArmorCar_1_Broken',
-});
+/** Default hull base (Theme SVG: Vehicle_ArmorCar_*). */
+export const DEFAULT_VEHICLE_ART_BASE = 'Vehicle_ArmorCar';
 
-export const VEHICLE_STATES = Object.freeze(Object.keys(VEHICLE_STATE_GROUPS));
+/** @deprecated use vehicleStateArtGroupId(artId, state) — kept as Empty-state map for one default hull */
+export const VEHICLE_STATE_GROUPS = Object.freeze(
+  Object.fromEntries(
+    VEHICLE_ART_STATES.map((st) => [st, vehicleStateArtGroupId(DEFAULT_VEHICLE_ART_BASE, st)])
+  )
+);
+
+export const VEHICLE_STATES = VEHICLE_ART_STATES;
 
 /** @type {Map<string, { img: HTMLImageElement, layout: {x:number,y:number,w:number,h:number}, anchors: object }>} */
 const _stateArt = new Map();
@@ -36,7 +45,11 @@ export function stripFlSuffix(id) {
  */
 export function idMatchesBase(id, base) {
   if (!id || !base) return false;
-  return stripFlSuffix(id) === base;
+  const cleaned = stripFlSuffix(id);
+  if (cleaned === base) return true;
+  // Pivot_turrent_1..N / SizeView_1..N (not SizeViewArm — needs "_").
+  if (cleaned.indexOf(base + '_') === 0) return true;
+  return false;
 }
 
 function parseMatrixAttr(el) {
@@ -58,6 +71,21 @@ function parseMatrixAttr(el) {
 function localOffset(el) {
   const m = parseMatrixAttr(el);
   return { x: m.e, y: m.f };
+}
+
+/**
+ * Pivot marker local: group matrix + nested Layer_1 translate when pivots
+ * share one parent matrix (Block_Base Pivot_turrent_1..N).
+ */
+export function pivotMarkerLocal(el) {
+  const own = localOffset(el);
+  if (!el || !el.querySelector) return own;
+  const layer =
+    el.querySelector('[id="Layer_1"]') ||
+    el.querySelector('[id^="Layer_"]');
+  if (!layer) return own;
+  const lm = parseMatrixAttr(layer);
+  return { x: own.x + lm.e, y: own.y + lm.f };
 }
 
 function measureBox(el) {
@@ -135,8 +163,8 @@ function collectAnchors(clone) {
   for (let i = 0; i < bare.length; i++) {
     areas.push(Object.assign({ index: 0 }, localOffset(bare[i])));
   }
-  let turrets = findAllByBase(clone, 'Pivot_turrent').map(localOffset);
-  if (!turrets.length) turrets = findAllByBase(clone, 'Pivot_Turret').map(localOffset);
+  let turrets = findAllByBase(clone, 'Pivot_turrent').map(pivotMarkerLocal);
+  if (!turrets.length) turrets = findAllByBase(clone, 'Pivot_Turret').map(pivotMarkerLocal);
   const turret = turrets[0] || null;
   const blockTurret = findFirstByBase(clone, 'Block_Turrent_1') || findFirstByBase(clone, 'Block_Turret_1');
   const collider = findFirstByBase(clone, 'Collider_Vehicle');
@@ -252,7 +280,7 @@ export function preloadVehicleArt() {
   _load = (async () => {
     let text = '';
     try {
-      const res = await fetch(VEHICLE_SVG_URL);
+      const res = await fetch(vehicleSvgUrl());
       if (!res.ok) return;
       text = await res.text();
     } catch (e) {
@@ -262,10 +290,11 @@ export function preloadVehicleArt() {
     if (doc.querySelector('parsererror')) return;
     const defs = doc.querySelector('defs');
     const defsNode = defs ? defs.cloneNode(true) : document.createElementNS(SVG_NS, 'defs');
+    const base = normalizeVehicleArtBase(DEFAULT_VEHICLE_ART_BASE);
     const states = VEHICLE_STATES;
     for (let i = 0; i < states.length; i++) {
       const state = states[i];
-      const groupId = VEHICLE_STATE_GROUPS[state];
+      const groupId = vehicleStateArtGroupId(base, state);
       const art = await rasterState(doc, defsNode, groupId);
       if (art) _stateArt.set(state, art);
     }

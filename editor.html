@@ -36,179 +36,284 @@
     </section>
 
     <section id="screen-create" class="editor-screen" hidden>
-      <form class="editor-card editor-create-card" id="editor-create-form">
-        <h1>New map</h1>
-        <p class="editor-note">The path grid is locked after this step. Each side is 1 to 8.</p>
-        <p class="editor-note editor-drop-hint">
-          Drop a map JSON here to Import, or use the Import button.
-        </p>
-        <label>
-          File name
-          <input id="editor-name" value="untitled_map" />
-        </label>
-        <label>
-          Columns
-          <input id="editor-cols" type="number" min="1" max="8" value="3" />
-        </label>
-        <label>
-          Rows
-          <input id="editor-rows" type="number" min="1" max="8" value="3" />
-        </label>
-        <div class="editor-create-actions">
-          <button id="editor-create" type="submit">Create</button>
-          <label class="editor-import-label editor-create-import">
-            Import
-            <input
-              id="editor-create-import"
-              type="file"
-              accept="application/json,.json"
-            />
+      <form class="editor-card editor-create-card" id="editor-create-form" style="border-radius: 0; background: #121519; border: 1px solid #FF2F14; width: min(460px, calc(100% - 32px)); padding: 0; overflow: hidden; box-shadow: 0 16px 50px rgba(0,0,0,0.9);">
+        <header class="editor-matrix-modal-header" style="background: #1a1010; border-bottom: 2px solid #FF2F14; padding: 14px 20px; display: flex; align-items: center; justify-content: space-between;">
+          <div>
+            <h1 style="font-size: 16px; color: #FF2F14; font-weight: 700; letter-spacing: 1px; margin: 0;">NEW MAP</h1>
+            <p style="font-size: 11px; color: #c08080; margin: 2px 0 0; letter-spacing: 0.5px;">OPERATION AREA SETUP / COLD WAR SECTOR</p>
+          </div>
+          <button id="editor-create-close" type="button" class="editor-matrix-modal-close" style="color: #FF2F14; background: none; border: none; font-size: 22px; cursor: pointer; padding: 0; line-height: 1;">&times;</button>
+        </header>
+        <div style="padding: 20px; display: grid; gap: 14px;">
+          <label style="display: grid; gap: 4px; font-size: 12px; font-weight: 600; letter-spacing: 0.5px; color: #c0c8d0;">
+            MAP NAME
+            <input id="editor-name" value="untitled_map" style="border-radius: 0; padding: 8px 10px; background: #0a0d10; border: 1px solid #FF2F14; color: #f0e6d6;" />
           </label>
+          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
+            <label style="display: grid; gap: 4px; font-size: 12px; font-weight: 600; letter-spacing: 0.5px; color: #c0c8d0;">
+              COLUMNS
+              <input id="editor-cols" type="number" min="1" max="8" value="3" style="border-radius: 0; padding: 8px 10px; background: #0a0d10; border: 1px solid #FF2F14; color: #f0e6d6;" />
+            </label>
+            <label style="display: grid; gap: 4px; font-size: 12px; font-weight: 600; letter-spacing: 0.5px; color: #c0c8d0;">
+              ROWS
+              <input id="editor-rows" type="number" min="1" max="8" value="3" style="border-radius: 0; padding: 8px 10px; background: #0a0d10; border: 1px solid #FF2F14; color: #f0e6d6;" />
+            </label>
+          </div>
+          <label style="display: grid; gap: 4px; font-size: 12px; font-weight: 600; letter-spacing: 0.5px; color: #c0c8d0;">
+            THEME PACK
+            <select id="editor-theme-select" style="border-radius: 0; padding: 8px 10px; background: #0a0d10; border: 1px solid #FF2F14; color: #f0e6d6;">
+              <option value="ColdWar">ColdWar</option>
+            </select>
+          </label>
+          <label style="display: grid; gap: 4px; font-size: 12px; font-weight: 600; letter-spacing: 0.5px; color: #c0c8d0;">
+            TEMPLATE ASSET
+            <select id="editor-template-select" style="border-radius: 0; padding: 8px 10px; background: #0a0d10; border: 1px solid #FF2F14; color: #f0e6d6;">
+              <option value="nope">[NOPE / NONE — BLANK / AWAITING CONFIG]</option>
+              <option value="data/maps/flatland_survival.json">Flatland Survival (JSON Template)</option>
+              <option value="data/maps/flatland_resource.json">Flatland Resource (JSON Template)</option>
+            </select>
+          </label>
+          <div class="editor-create-actions" style="display: flex; gap: 10px; margin-top: 6px;">
+            <label class="editor-import-label editor-create-import" style="border-radius: 0; flex: 1; text-align: center; justify-content: center; background: #1a1010; border: 1px solid #FF2F14; padding: 10px; color: #f0e6d6; cursor: pointer;">
+              [ IMPORT ]
+              <input
+                id="editor-create-import"
+                type="file"
+                accept="application/json,.json"
+              />
+            </label>
+            <button id="editor-create" type="submit" style="border-radius: 0; flex: 1; background: #FF2F14; border: 1px solid #FF2F14; color: #ffffff; font-weight: 700; padding: 10px; cursor: pointer; text-align: center;">[ CREATE ]</button>
+          </div>
+          <button id="editor-resume-draft" type="button" hidden style="border-radius: 0; background: #1a1010; border: 1px solid #FF2F14; color: #f0e6d6; padding: 8px; cursor: pointer;">
+            Resume draft
+          </button>
+          <p id="editor-resume-hint" class="editor-note" hidden></p>
+          <p id="editor-create-error" class="editor-error" style="margin: 0; color: #FF2F14;"></p>
         </div>
-        <button id="editor-resume-draft" type="button" hidden>
-          Resume draft
-        </button>
-        <p id="editor-resume-hint" class="editor-note" hidden></p>
-        <p id="editor-create-error" class="editor-error"></p>
       </form>
     </section>
 
-    <section id="screen-work" class="editor-work" hidden>
-      <header class="editor-bar">
-        <h1 id="editor-title">untitled_map</h1>
-        <p id="editor-copy" class="editor-note"></p>
-        <div class="editor-bar-actions">
-          <button id="editor-undo" type="button" title="Undo (Ctrl+Z)" disabled>Undo</button>
-          <button id="editor-redo" type="button" title="Redo (Ctrl+Y / Ctrl+Shift+Z)" disabled>Redo</button>
-          <button id="editor-new" type="button">New map</button>
-          <label class="editor-import-label">
-            Import
-            <input id="editor-import" type="file" accept="application/json,.json" />
-          </label>
-          <button id="editor-export" type="button">Export</button>
-          <button
-            id="editor-test-play"
-            type="button"
-            title="Stub — origin game must wire Test Play"
-          >
-            Test Play
-          </button>
-        </div>
-      </header>
-      <div class="editor-body">
-        <div class="editor-map-wrap">
-          <div class="editor-map">
-            <svg id="editor-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+    <section id="screen-work" class="editor-work" data-mode="map" hidden>
+      <header class="editor-menubar" role="menubar">
+        <nav class="editor-menu-nav" aria-label="Application">
+          <div class="editor-menu-root">
+            <button type="button" class="editor-menu-btn" data-menu="file" aria-haspopup="true" aria-expanded="false">File</button>
+            <div class="editor-menu-dropdown" data-menu-panel="file" hidden role="menu">
+              <button type="button" role="menuitem" data-action="new" title="New map">New Map…</button>
+              <button type="button" role="menuitem" data-action="open" title="Ctrl+O">Open…</button>
+              <button type="button" role="menuitem" data-action="save" title="Ctrl+S">Save</button>
+              <button type="button" role="menuitem" data-action="save-as" title="Ctrl+Shift+S">Save As…</button>
+              <button type="button" role="menuitem" data-action="export">Export JSON</button>
+              <label class="editor-menu-import" role="menuitem" title="Fallback import">
+                Import…
+                <input id="editor-import" type="file" accept="application/json,.json" />
+              </label>
+            </div>
           </div>
+          <div class="editor-menu-root">
+            <button type="button" class="editor-menu-btn" data-menu="edit" aria-haspopup="true" aria-expanded="false">Edit</button>
+            <div class="editor-menu-dropdown" data-menu-panel="edit" hidden role="menu">
+              <button type="button" role="menuitem" id="editor-undo" data-action="undo" title="Ctrl+Z" disabled>Undo</button>
+              <button type="button" role="menuitem" id="editor-redo" data-action="redo" title="Ctrl+Y" disabled>Redo</button>
+              <button type="button" role="menuitem" data-action="delete" title="Delete">Delete</button>
+            </div>
+          </div>
+          <div class="editor-menu-root">
+            <button type="button" class="editor-menu-btn" data-menu="view" aria-haspopup="true" aria-expanded="false">View</button>
+            <div class="editor-menu-dropdown" data-menu-panel="view" hidden role="menu">
+              <button type="button" role="menuitem" data-action="toggle-panel">Toggle Inspector Tray</button>
+              <button type="button" role="menuitem" data-action="toggle-tools">Toggle Tools Tray</button>
+              <button type="button" role="menuitem" data-action="toggle-grid">Toggle Grid</button>
+              <div class="editor-menu-fade-row">
+                <span>Tray fade</span>
+                <input id="editor-tray-fade" type="range" min="35" max="100" value="100" aria-label="Inspector tray opacity" />
+              </div>
+            </div>
+          </div>
+        </nav>
+
+        <div class="editor-doc-info" title="Document">
+          <h1 id="editor-title">untitled_map</h1>
+          <p id="editor-copy" class="editor-note"></p>
         </div>
 
-        <aside id="editor-placed-tray" class="editor-placed-tray" aria-label="Trail" hidden>
-          <p id="editor-field-help" class="editor-field-help" hidden>
-            Hover a field to see what it means.
-          </p>
-          <div id="editor-placed-panel" class="editor-placed-panel"></div>
+        <div class="editor-mode-switch" role="tablist" aria-label="Editor mode">
+          <button type="button" role="tab" id="editor-mode-map" data-ui-mode="map" class="is-active" aria-selected="true" title="Map (F3)">Map</button>
+          <button type="button" role="tab" id="editor-mode-objects" data-ui-mode="objects" aria-selected="false" title="Objects (F4)">Objects</button>
+          <button type="button" role="tab" id="editor-mode-rules" data-ui-mode="rules" aria-selected="false" title="Rules &amp; Waves">Rules &amp; Waves</button>
+        </div>
+
+        <button
+          id="editor-test-play"
+          type="button"
+          class="editor-test-play"
+          title="Test Play (F5) — handoff via sessionStorage"
+        >
+          Test Play
+        </button>
+
+        <!-- Hidden action hooks kept for Phase 1 wiring / programmatic clicks -->
+        <button id="editor-new" type="button" hidden tabindex="-1" aria-hidden="true">New</button>
+        <button id="editor-open" type="button" hidden tabindex="-1" aria-hidden="true">Open</button>
+        <button id="editor-save" type="button" hidden tabindex="-1" aria-hidden="true">Save</button>
+        <button id="editor-save-as" type="button" hidden tabindex="-1" aria-hidden="true">Save As</button>
+        <button id="editor-export" type="button" hidden tabindex="-1" aria-hidden="true">Export</button>
+      </header>
+
+      <!-- MAP MODE -->
+      <div id="editor-mode-pane-map" class="editor-mode-pane is-active" data-pane="map">
+        <aside id="editor-map-palette" class="editor-map-palette" aria-label="Map tools">
+          <button type="button" class="palette-btn is-active" data-palette="select" id="tool-mode-select" title="Select / Move / Pan">
+            <span class="palette-glyph" aria-hidden="true">✥</span>
+            <span class="palette-label">Select</span>
+          </button>
+          <button type="button" class="palette-btn" data-palette="block" id="tool-obj-preview" title="Place Block / Turret">
+            <span class="palette-glyph" aria-hidden="true">▣</span>
+            <span class="palette-label">Block</span>
+          </button>
+          <button type="button" class="palette-btn" data-palette="unit" id="tool-unit-preview" title="Place Unit">
+            <span class="palette-glyph" aria-hidden="true">☺</span>
+            <span class="palette-label">Unit</span>
+          </button>
+          <button type="button" class="palette-btn" data-palette="vehicle" id="tool-vehicle-preview" title="Place Vehicle (unit-host)">
+            <span class="palette-glyph" aria-hidden="true">▤</span>
+            <span class="palette-label">Vehicle</span>
+          </button>
+          <button type="button" class="palette-btn" data-palette="area" id="tool-mode-area" title="Draw / edit Areas">
+            <span class="palette-glyph" aria-hidden="true">▭</span>
+            <span class="palette-label">Area</span>
+          </button>
         </aside>
 
-        <aside id="editor-panel-tray" class="editor-panel-tray" aria-label="Inspector panel tray">
-          <button
-            id="editor-panel-toggle"
-            type="button"
-            class="editor-tray-handle editor-panel-toggle"
-            aria-expanded="true"
-            aria-controls="editor-panel"
-            title="Show / hide inspector panel"
-          >
-            <span class="handle-glyph" aria-hidden="true">›</span>
-            <span class="handle-label">Panel</span>
-          </button>
-          <aside id="editor-panel" class="editor-panel"></aside>
-        </aside>
+        <div class="editor-body editor-map-stage">
+          <div class="editor-map-wrap">
+            <div class="editor-map">
+              <svg id="editor-svg" xmlns="http://www.w3.org/2000/svg"></svg>
+            </div>
+          </div>
 
-        <div id="editor-tools-tray" class="editor-tools-tray" aria-label="Bottom tools tray">
-          <button
-            id="editor-tools-toggle"
-            type="button"
-            class="editor-tray-handle editor-tools-toggle"
-            aria-expanded="true"
-            aria-controls="editor-map-tools"
-            title="Show / hide map tools tray"
-          >
-            <span class="handle-glyph" aria-hidden="true">⌄</span>
-            <span class="handle-label">Tools</span>
-          </button>
-          <div id="editor-map-tools" class="editor-map-tools">
-            <div id="tool-slot-obj" class="tool-slot">
-              <button
-                id="tool-obj-preview"
-                type="button"
-                class="tool-slot-preview"
-                title="Place Object (Block / Turret)"
-                aria-label="Place Object"
-              ></button>
-              <div class="tool-slot-controls">
-                <label class="tool-slot-row">
-                  <span>Team</span>
-                  <select id="tool-obj-team" aria-label="Object team"></select>
-                </label>
-                <div class="tool-slot-row">
-                  <span>Object</span>
-                  <div id="tool-obj-picker" class="tool-picker">
-                    <button id="tool-obj-picker-btn" type="button" class="tool-picker-btn" aria-haspopup="listbox" aria-expanded="false">—</button>
-                    <div id="tool-obj-menu" class="tool-picker-menu" role="listbox" hidden></div>
+          <aside id="editor-placed-tray" class="editor-placed-tray" aria-label="Inspector Tray" hidden>
+            <header class="editor-placed-tray-head">
+              <strong>Inspector Tray</strong>
+              <button type="button" id="editor-placed-fade-toggle" class="editor-tray-mini" title="Fade tray">◇</button>
+            </header>
+            <p id="editor-field-help" class="editor-field-help" hidden>
+              Hover a field to see what it means.
+            </p>
+            <div id="editor-placed-panel" class="editor-placed-panel"></div>
+          </aside>
+
+          <aside id="editor-panel-tray" class="editor-panel-tray" aria-label="Inspector panel tray">
+            <button
+              id="editor-panel-toggle"
+              type="button"
+              class="editor-tray-handle editor-panel-toggle"
+              aria-expanded="true"
+              aria-controls="editor-panel-slot-map"
+              title="Show / hide inspector panel"
+            >
+              <span class="handle-glyph" aria-hidden="true">›</span>
+              <span class="handle-label">Panel</span>
+            </button>
+            <div id="editor-panel-slot-map" class="editor-panel-slot"></div>
+          </aside>
+
+          <div id="editor-tools-tray" class="editor-tools-tray" aria-label="Bottom tools tray">
+            <button
+              id="editor-tools-toggle"
+              type="button"
+              class="editor-tray-handle editor-tools-toggle"
+              aria-expanded="true"
+              aria-controls="editor-map-tools"
+              title="Show / hide map tools tray"
+            >
+              <span class="handle-glyph" aria-hidden="true">⌄</span>
+              <span class="handle-label">Tools</span>
+            </button>
+            <div id="editor-map-tools" class="editor-map-tools">
+              <div id="tool-slot-obj" class="tool-slot">
+                <div class="tool-slot-controls">
+                  <label class="tool-slot-row">
+                    <span>Team</span>
+                    <select id="tool-obj-team" aria-label="Object team"></select>
+                  </label>
+                  <div class="tool-slot-row">
+                    <span>Object</span>
+                    <div id="tool-obj-picker" class="tool-picker">
+                      <button id="tool-obj-picker-btn" type="button" class="tool-picker-btn" aria-haspopup="listbox" aria-expanded="false">—</button>
+                      <div id="tool-obj-menu" class="tool-picker-menu" role="listbox" hidden></div>
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
 
-            <div id="tool-slot-unit" class="tool-slot">
-              <button
-                id="tool-unit-preview"
-                type="button"
-                class="tool-slot-preview"
-                title="Place Unit"
-                aria-label="Place Unit"
-              ></button>
-              <div class="tool-slot-controls">
-                <label class="tool-slot-row">
-                  <span>Team</span>
-                  <select id="tool-unit-team" aria-label="Unit team"></select>
-                </label>
-                <div class="tool-slot-row">
-                  <span>Unit</span>
-                  <div id="tool-unit-picker" class="tool-picker">
-                    <button id="tool-unit-picker-btn" type="button" class="tool-picker-btn" aria-haspopup="listbox" aria-expanded="false">—</button>
-                    <div id="tool-unit-menu" class="tool-picker-menu" role="listbox" hidden></div>
+              <div id="tool-slot-unit" class="tool-slot">
+                <div class="tool-slot-controls">
+                  <label class="tool-slot-row">
+                    <span>Team</span>
+                    <select id="tool-unit-team" aria-label="Unit team"></select>
+                  </label>
+                  <div class="tool-slot-row">
+                    <span>Unit</span>
+                    <div id="tool-unit-picker" class="tool-picker">
+                      <button id="tool-unit-picker-btn" type="button" class="tool-picker-btn" aria-haspopup="listbox" aria-expanded="false">—</button>
+                      <div id="tool-unit-menu" class="tool-picker-menu" role="listbox" hidden></div>
+                    </div>
                   </div>
                 </div>
               </div>
-            </div>
 
-            <div class="tool-group">
-              <button id="tool-mode-area" type="button" class="tool-btn is-active" title="Draw, move, and resize areas">Area Tool</button>
-              <button id="tool-mode-select" type="button" class="tool-btn" title="Select, inspect, and move placed instances or areas">Select / Move</button>
+              <div class="tool-group" title="Tactical graph pipeline">
+                <button id="tool-graph-auto" type="button" class="tool-btn" title="Step 1 — Auto-generate nav graph + cover">Bake Graph</button>
+                <button id="tool-graph-check" type="button" class="tool-btn" title="Step 2 — Quality check disconnected / weak cover">Check Graph</button>
+                <button id="tool-graph-manual" type="button" class="tool-btn" title="Step 3 — Manual cleanup (toggle cover override)">Edit Cover</button>
+              </div>
+              <div class="tool-camera-group">
+                <button id="tool-zoom-out" type="button" class="tool-btn is-compact" title="Zoom out (-)">−</button>
+                <button id="tool-zoom-reset" type="button" class="tool-btn is-compact" title="Reset camera to fit map (0)">100%</button>
+                <button id="tool-zoom-in" type="button" class="tool-btn is-compact" title="Zoom in (+)">+</button>
+              </div>
             </div>
-            <div class="tool-group" title="Tactical graph pipeline">
-              <button id="tool-graph-auto" type="button" class="tool-btn" title="Step 1 — Auto-generate nav graph + cover">Bake Graph</button>
-              <button id="tool-graph-check" type="button" class="tool-btn" title="Step 2 — Quality check disconnected / weak cover">Check Graph</button>
-              <button id="tool-graph-manual" type="button" class="tool-btn" title="Step 3 — Manual cleanup (toggle cover override)">Edit Cover</button>
-            </div>
-            <div class="tool-camera-group">
-              <button id="tool-zoom-out" type="button" class="tool-btn is-compact" title="Zoom out (-)">−</button>
-              <button id="tool-zoom-reset" type="button" class="tool-btn is-compact" title="Reset camera to fit map (0)">100%</button>
-              <button id="tool-zoom-in" type="button" class="tool-btn is-compact" title="Zoom in (+)">+</button>
-            </div>
-            <span id="tool-grid-readout" class="tool-grid-meta">Grid 64×64 · X: — · Y: —</span>
           </div>
         </div>
       </div>
+
+      <!-- OBJECTS MODE — WC3 3-column -->
+      <div id="editor-mode-pane-objects" class="editor-mode-pane" data-pane="objects" hidden>
+        <div class="editor-objects-shell">
+          <div id="editor-panel-slot-objects" class="editor-panel-slot editor-objects-main"></div>
+          <aside id="editor-objects-preview" class="editor-objects-preview" aria-label="Live Preview">
+            <header class="editor-objects-preview-head">Live Preview</header>
+            <div id="editor-objects-preview-body" class="editor-objects-preview-body">
+              <p class="editor-note">Select a record to preview art.</p>
+            </div>
+          </aside>
+        </div>
+      </div>
+
+      <!-- RULES & WAVES MODE -->
+      <div id="editor-mode-pane-rules" class="editor-mode-pane" data-pane="rules" hidden>
+        <div id="editor-panel-slot-rules" class="editor-panel-slot editor-rules-shell"></div>
+      </div>
+
+      <!-- Single panel instance — reparented into the active mode slot -->
+      <aside id="editor-panel" class="editor-panel" hidden></aside>
     </section>
     <div id="editor-notice" class="editor-notice" hidden>
-      <div class="editor-card">
+      <div class="editor-card editor-notice-card">
+        <h2 id="editor-notice-title" class="editor-notice-title" hidden></h2>
         <p id="editor-notice-text"></p>
-        <button id="editor-notice-ok" type="button">Clear</button>
-        <button id="editor-notice-cancel" type="button">Cancel</button>
+        <label id="editor-notice-prompt-wrap" class="editor-notice-prompt" hidden>
+          <span id="editor-notice-prompt-label" class="editor-note">Value</span>
+          <input id="editor-notice-input" type="text" autocomplete="off" />
+        </label>
+        <div class="editor-notice-actions">
+          <button id="editor-notice-ok" type="button">OK</button>
+          <button id="editor-notice-cancel" type="button">Cancel</button>
+        </div>
       </div>
     </div>
+    <div id="editor-toast" class="editor-toast" hidden aria-live="polite"></div>
     <!-- Centered Damage & Armor Matrix Modal -->
     <div id="editor-matrix-modal" class="editor-matrix-modal-backdrop" hidden>
       <div class="editor-matrix-modal-dialog">
@@ -222,6 +327,7 @@
         </footer>
       </div>
     </div>
+    <div id="build-version-overlay" style="position: fixed; left: 8px; bottom: 8px; z-index: 999999; color: #ffffff; font-family: monospace; font-size: 11px; pointer-events: none; text-shadow: 1px 1px 2px rgba(0,0,0,0.9); background: rgba(0,0,0,0.3); padding: 2px 6px; border-radius: 0; opacity: 0.5;">v1.0.5-DDOS-Stage5</div>
     <script type="module" src="js/editor/main.js"></script>
   </body>
 </html>

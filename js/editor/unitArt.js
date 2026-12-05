@@ -8,9 +8,13 @@ import {
   artFileForGroupId,
   BLOCK_ART_FILE,
   closedModelGroupId,
+  customUnitSkinKey,
   ITEM_HOLD_FILE,
   listClosedModelGroupIds,
+  resolvePartsFromSkinGroupId,
   resolvePreviewArtGroupId,
+  resolveUnitParts,
+  UNIT_RIG_GROUP_ID,
   UNIT_TEMPLATE_FILE,
   VEHICLE_ART_FILE,
   vehicleStateArtGroupId,
@@ -31,10 +35,13 @@ import { cssColor, shownUnitModel } from './recordForm.js';
 import { shownWeaponModel, weaponPreviewSpec } from './sheetForm.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const LAYER_ARM_RE = /^Arm_/i;
-const LAYER_BODY_RE = /^(Body|Outfit)/i;
-const LAYER_BOTTOM_RE = /^Pivot_Asset_Bottom/i;
-const LAYER_TOP_RE = /^Pivot_Asset_Top/i;
+/** Unit_Catalog layer ids (ColdWar): Asset_Unit_Arm_*, Outfit_*_Bottom/Top, Art_Head. */
+const LAYER_ARM_RE = /^(Arm_|Asset_Unit_Arm_|Asset_Arm_)/i;
+const LAYER_BODY_RE = /^(Body_|Body$|Outfit_)/i;
+const LAYER_BOTTOM_RE =
+  /^(Outfit_.*_Bottom|Pivot_Outfit_Bottom|Pivot_Asset_Bottom)/i;
+const LAYER_TOP_RE =
+  /^(Outfit_.*_Top|Art_Head|Pivot_Outfit_Top|Pivot_Asset_Top)/i;
 
 /**
  * Lineless pixel-art pool:
@@ -49,6 +56,58 @@ export const ART_POOL_CELL = SHARED_ART_POOL_CELL;
 const parsedCache = new WeakMap();
 const sizeViewBoxCache = new Map();
 const artPoolByPack = new WeakMap();
+/** Draft / editor-preview only — never merged into gameplay until Apply / map paint. */
+const previewPoolByPack = new WeakMap();
+
+/**
+ * Editor Ready: empty Main Draw + Preview pools (catalogs already on pack).
+ * @param {object} pack
+ */
+export function initEmptyArtPools(pack) {
+  if (!pack) return;
+  const main = new Map();
+  const preview = new Map();
+  pack.artPool = main;
+  pack.previewPool = preview;
+  artPoolByPack.set(pack, main);
+  previewPoolByPack.set(pack, preview);
+}
+
+export function getPreviewPool(pack) {
+  if (!pack) return null;
+  if (pack.previewPool) return pack.previewPool;
+  return previewPoolByPack.get(pack) || null;
+}
+
+export function clearPreviewPool(pack) {
+  const pool = getPreviewPool(pack);
+  if (pool) pool.clear();
+}
+
+function ensurePreviewPool(pack) {
+  if (!pack) return null;
+  let pool = getPreviewPool(pack);
+  if (!pool) {
+    pool = new Map();
+    pack.previewPool = pool;
+    previewPoolByPack.set(pack, pool);
+  }
+  return pool;
+}
+
+/**
+ * @param {object} pack
+ * @param {{ pool?: 'preview'|'main' }|null} [opts]
+ * @returns {{ pool: Map, promoteGameplay: boolean, tag: string }|null}
+ */
+function resolvePoolTarget(pack, opts) {
+  if (!pack) return null;
+  const mode = opts && opts.pool === 'main' ? 'main' : 'preview';
+  if (mode === 'main') {
+    return { pool: ensurePackPool(pack), promoteGameplay: true, tag: 'm:' };
+  }
+  return { pool: ensurePreviewPool(pack), promoteGameplay: false, tag: 'p:' };
+}
 
 export function parseUnitArt(svgText) {
   if (!svgText || svgText.indexOf('<svg') < 0) return null;
@@ -69,10 +128,19 @@ const domainParsedCache = new WeakMap();
 
 function domainArtText(pack, file) {
   if (!pack) return '';
-  if (file === UNIT_TEMPLATE_FILE) return pack.unitArt || '';
-  if (file === VEHICLE_ART_FILE) return pack.vehicleArt || '';
-  if (file === BLOCK_ART_FILE) return pack.blockArt || '';
-  if (file === ITEM_HOLD_FILE) return pack.itemHoldArt || '';
+  const path = String(file || '');
+  if (path === UNIT_TEMPLATE_FILE() || /Unit_Catalog\.svg$/i.test(path)) {
+    return pack.unitArt || '';
+  }
+  if (path === VEHICLE_ART_FILE() || /Vehicle_Catalog\.svg$/i.test(path)) {
+    return pack.vehicleArt || '';
+  }
+  if (path === BLOCK_ART_FILE() || /Block_Catalog\.svg$/i.test(path)) {
+    return pack.blockArt || '';
+  }
+  if (path === ITEM_HOLD_FILE() || /Weapon_Catalog\.svg$/i.test(path)) {
+    return pack.itemHoldArt || '';
+  }
   return pack.unitArt || '';
 }
 
@@ -110,27 +178,62 @@ function pivotLocalOffset(root, baseName) {
   return all.length ? all[0] : null;
 }
 
-/** All pivots matching base name (Base has 4× Pivot_turrent; Turret has 1). */
+function pivotIdMatches(id, baseName) {
+  const base = String(id || '').replace(/(_FL)+$/g, '');
+  if (!base || !baseName) return false;
+  if (base === baseName) return true;
+  return base.indexOf(baseName + '_') === 0;
+}
+
+/** Nested Layer_1 translate when Pivot_* share one parent matrix. */
+function pivotNestedLayerOffset(el) {
+  if (!el || !el.querySelector) return { x: 0, y: 0 };
+  const layer =
+    el.querySelector('[id="Layer_1"]') ||
+    el.querySelector('[id^="Layer_"]');
+  if (!layer) return { x: 0, y: 0 };
+  return readTransformTranslate(layer.getAttribute('transform'));
+}
+
+/** All pivots matching base name (Base has 4× Pivot_turrent_N; Turret has 1). */
 function pivotLocalOffsets(root, baseName) {
   const out = [];
   if (!root || !baseName) return out;
+  // After SizeView normalize, root translate (−sv) + child = offset from SizeView origin.
+  const rootOff = readTransformTranslate(root.getAttribute('transform'));
   const nodes = root.querySelectorAll('[id]');
   for (let i = 0; i < nodes.length; i++) {
     const id = String(nodes[i].getAttribute('id') || '').replace(/(_FL)+$/g, '');
-    if (id !== baseName) continue;
-    const t = nodes[i].getAttribute('transform') || '';
-    const m = /matrix\s*\(\s*([^)]+)\)/i.exec(t);
-    if (!m) {
-      out.push({ x: 0, y: 0 });
-      continue;
-    }
-    const p = m[1].split(/[\s,]+/).map(Number);
+    if (!pivotIdMatches(id, baseName)) continue;
+    const childOff = readTransformTranslate(nodes[i].getAttribute('transform'));
+    const nest = pivotNestedLayerOffset(nodes[i]);
     out.push({
-      x: Number.isFinite(p[4]) ? p[4] : 0,
-      y: Number.isFinite(p[5]) ? p[5] : 0,
+      x: rootOff.x + childOff.x + nest.x,
+      y: rootOff.y + childOff.y + nest.y,
     });
   }
   return out;
+}
+
+/**
+ * Pivot_Fire local (SizeView space) after normalize — muzzle for unit/turret fire.
+ * Includes nested Layer_1 when present.
+ */
+export function readPivotFireLocal(root) {
+  if (!root) return null;
+  const rootOff = readTransformTranslate(root.getAttribute('transform'));
+  const nodes = root.querySelectorAll('[id]');
+  for (let i = 0; i < nodes.length; i++) {
+    const id = String(nodes[i].getAttribute('id') || '').replace(/(_FL)+$/g, '');
+    if (!/^Pivot_Fire$/i.test(id)) continue;
+    const childOff = readTransformTranslate(nodes[i].getAttribute('transform'));
+    const nest = pivotNestedLayerOffset(nodes[i]);
+    return {
+      x: rootOff.x + childOff.x + nest.x,
+      y: rootOff.y + childOff.y + nest.y,
+    };
+  }
+  return null;
 }
 
 /** Detach Bg_light_on* groups for top overlay; hide light_off if present. */
@@ -170,6 +273,36 @@ function wrapTransformed(nodes, scale, ox, oy) {
   return g;
 }
 
+/** Non-uniform scale (Block W×H) around SizeView origin (0,0 after normalize). */
+function wrapScaledXY(nodes, sx, sy, ox, oy) {
+  const g = document.createElementNS(SVG_NS, 'g');
+  const x = sx != null ? sx : 1;
+  const y = sy != null ? sy : 1;
+  g.setAttribute(
+    'transform',
+    'matrix(' + x + ',0,0,' + y + ',' + (ox || 0) + ',' + (oy || 0) + ')'
+  );
+  const serial = new XMLSerializer();
+  let html = '';
+  for (let i = 0; i < nodes.length; i++) {
+    if (nodes[i]) html += serial.serializeToString(nodes[i]);
+  }
+  g.innerHTML = html;
+  return g;
+}
+
+function countSizeViewMarkers(root) {
+  if (!root || !root.querySelectorAll) return 0;
+  let n = 0;
+  const nodes = root.querySelectorAll('[id]');
+  for (let i = 0; i < nodes.length; i++) {
+    const id = String(nodes[i].getAttribute('id') || '').replace(/(_FL)+$/g, '');
+    // Match SizeView / SizeView_1..N only — not SizeViewArm.
+    if (/^SizeView(_\d+)?$/i.test(id)) n += 1;
+  }
+  return n;
+}
+
 /** Expand 1× SizeView cell to footprint W×H SizeViews (centered). */
 function expandCellForFootprint(cell, footprint) {
   if (!cell || !(cell.w > 0) || !(cell.h > 0)) return cell;
@@ -198,19 +331,24 @@ export function resolveMountGunGroup(weapon) {
   return shownWeaponModel(weapon) || '';
 }
 
-/** Count Pivot_turrent on an art group (Base×4 / Turret×1 / Vehicle×N). */
-export function countTurretPivots(pack, artId) {
-  if (!pack || !artId) return 0;
+/** Local SizeView-space Pivot_turrent_* list (empty if none). */
+export function listTurretPivotLocals(pack, artId) {
+  if (!pack || !artId) return [];
   const resolved = resolvePreviewArtGroupId(artId) || artId;
   const hullId = /^Vehicle_/i.test(resolved)
     ? vehicleStateArtGroupId(resolved, 'Driven')
     : resolved;
   const parsed = getParsedArtForGroup(pack, hullId);
   const clone = cloneArtGroup(parsed, hullId);
-  if (!clone) return 0;
+  if (!clone) return [];
   let pivots = pivotLocalOffsets(clone, 'Pivot_turrent');
   if (!pivots.length) pivots = pivotLocalOffsets(clone, 'Pivot_Turret');
-  return pivots.length;
+  return pivots;
+}
+
+/** Count Pivot_turrent on an art group (Base×4 / Turret×1 / Vehicle×N). */
+export function countTurretPivots(pack, artId) {
+  return listTurretPivotLocals(pack, artId).length;
 }
 
 function mergeDefs(list) {
@@ -286,21 +424,110 @@ export function heldWeaponId(doc, itemId) {
   return '';
 }
 
-export function resolveUnitWeaponSpec(doc, unitRecord) {
-  if (!unitRecord) return null;
-  const held = heldLoadout(unitRecord);
-  const itemId = held.row && held.row.itemId ? held.row.itemId : '';
-  let weaponId = heldWeaponId(doc, itemId);
-  if (!weaponId && typeof unitRecord.defaultWeapon === 'string' && unitRecord.defaultWeapon) {
-    weaponId = unitRecord.defaultWeapon;
-  }
-  const weapon = weaponId ? weaponRecordOf(doc, weaponId) : null;
-  return weapon ? weaponPreviewSpec(weapon) : null;
+/** Wear art ids — never held-in-hand (Vest/Helmet/Shield overlays only). */
+function isWearArtGroupId(artId) {
+  return /^Asset_Arm_Vest|^Asset_Top_|^Item_shiled/i.test(String(artId || ''));
 }
 
 /**
- * Active Vest / Helmet / Shield from startingLoadout On checkboxes.
- * One art per channel (first active wins), matching readLoadoutOrders.
+ * ARMOR / SHIELD / Vest / Helmet — wear channel only, never Pivot_Arm held.
+ */
+function isWearLoadoutItem(doc, itemId) {
+  if (!itemId) return false;
+  const raw = String(itemId).trim();
+  if (isWearArtGroupId(raw)) return true;
+  const items = doc && doc.items;
+  const item =
+    (items && (items[raw] || items[raw.toUpperCase()])) || null;
+  if (!item) return isWearArtGroupId(raw);
+  const kind = String(item.kind || '');
+  const itemKind = String(item.itemKind || '');
+  if (
+    kind === 'ARMOR' ||
+    kind === 'SHIELD' ||
+    kind === 'Helmet' ||
+    kind === 'Vest' ||
+    itemKind === 'Helmet' ||
+    itemKind === 'Vest' ||
+    itemKind === 'Shield' ||
+    itemKind === 'Shield Energy'
+  ) {
+    return true;
+  }
+  return isWearArtGroupId(item.artId);
+}
+
+/**
+ * Holdable in hand: Weapon / Tool / Consumable / Placeable (not wear).
+ */
+function isHoldableLoadoutItem(doc, itemId) {
+  if (!itemId || !doc) return false;
+  if (isWearLoadoutItem(doc, itemId)) return false;
+  const raw = String(itemId).trim();
+  if (doc.weapons && (doc.weapons[raw] || doc.weapons[raw.toUpperCase()])) {
+    return true;
+  }
+  const items = doc.items;
+  const item =
+    (items && (items[raw] || items[raw.toUpperCase()])) || null;
+  if (!item) return false;
+  if (item.weaponId) return true;
+  const kind = String(item.kind || '');
+  const itemKind = String(item.itemKind || item.pendingCategory || '');
+  if (
+    kind === 'WEAPON' ||
+    kind === 'TOOL' ||
+    kind === 'CONSUMABLE' ||
+    kind === 'PLACEABLE' ||
+    kind === 'Ammo' ||
+    kind === 'Resource' ||
+    kind === 'Block' ||
+    kind === 'Turret' ||
+    kind === 'Tool' ||
+    itemKind === 'Melee' ||
+    itemKind === 'Tool' ||
+    itemKind === 'Block' ||
+    itemKind === 'Turret' ||
+    itemKind === 'Ammo' ||
+    itemKind === 'Resource' ||
+    itemKind === 'Consumable'
+  ) {
+    return true;
+  }
+  // Generic item with art — allow only if not classified as wear.
+  return !!(item.artId && String(item.artId).trim() && !isWearLoadoutItem(doc, itemId));
+}
+
+/**
+ * Held art for currentSlot only — empty hand for wear / empty slot.
+ * Wear (ARMOR/SHIELD/Vest/Helmet/Asset_Arm_Vest_/Asset_Top_) never enters held pipe.
+ */
+export function resolveUnitWeaponSpec(doc, unitRecord) {
+  if (!unitRecord) return null;
+  const held = heldLoadout(unitRecord);
+  const itemId = held.row && held.row.itemId ? String(held.row.itemId).trim() : '';
+  if (!itemId) return null;
+  // currentSlot on a wear row → bare hand (wear paints via resolveActiveWearSpec only).
+  if (isWearLoadoutItem(doc, itemId)) return null;
+  if (!isHoldableLoadoutItem(doc, itemId)) return null;
+  const weaponId = heldWeaponId(doc, itemId);
+  if (weaponId) {
+    const weapon = weaponRecordOf(doc, weaponId);
+    return weapon ? weaponPreviewSpec(weapon) : null;
+  }
+  const item = doc && doc.items ? doc.items[itemId] || doc.items[itemId.toUpperCase()] : null;
+  const art =
+    item && typeof item.artId === 'string' && item.artId.trim()
+      ? item.artId.trim()
+      : '';
+  if (!art || isWearArtGroupId(art)) return null;
+  return { group: resolvePreviewArtGroupId(art) || art, hold: null };
+}
+
+/**
+ * Active Vest / Helmet / Shield from startingLoadout Wear checkboxes.
+ * Only rows with active === true (strict). Matches readLoadoutOrders / gameplay.
+ * One art per channel (first active wins).
  */
 export function resolveActiveWearSpec(doc, unitRecord) {
   const out = { vestArt: '', topArt: '', shieldArt: '' };
@@ -315,6 +542,7 @@ export function resolveActiveWearSpec(doc, unitRecord) {
   let seenShield = false;
   for (let i = 0; i < list.length; i++) {
     const row = list[i];
+    // Strict Wear On — inactive / missing active never paints Vest/Top/Shield.
     if (!row || row.active !== true || !row.itemId) continue;
     const rawId = String(row.itemId);
     const item =
@@ -366,36 +594,141 @@ export function resolveActiveWearSpec(doc, unitRecord) {
 
 function isSizeViewId(id) {
   const base = String(id || '').replace(/(_FL)+$/g, '');
-  return base.indexOf('SizeView') === 0;
+  // SizeView / SizeView_1..N — not SizeViewArm (arm-local cell).
+  return /^SizeView(_\d+)?$/i.test(base);
 }
 
-/** Reference-only ids — measure then hide (not drawn art). Bg_Door_* stays visible. */
+/** Animated gimmick parts — detach for separate bake (both Grimmic_ / Grimmick_). */
+const GIMMICK_PART_RE =
+  /^Grimmick?_(Barrel|PreBullet|Shiled|Asset_Shiled)/i;
+/** Gimmick / Action references — metadata only, then strip. */
+const GIMMICK_META_RE = /^Grimmick_Acton_/i;
+
+/** Reference-only ids — read as metadata, strip before raster (not drawn art). */
 function isReferenceMarkerId(id) {
   const base = String(id || '').replace(/(_FL)+$/g, '');
   if (!base) return false;
-  if (isSizeViewId(id)) return true;
-  if (base.indexOf('Collider') === 0 || base.indexOf('ColliderBody') === 0) return true;
-  if (base === 'Pivot_turrent' || base === 'Pivot_Turret' || base === 'Pivot_Unit') return true;
+  if (/^SizeView/i.test(base)) return true;
+  if (/^Collider/i.test(base)) return true;
+  if (/^Pivot_/i.test(base)) return true;
   if (base.indexOf('Area_interactive') === 0) return true;
+  if (/^Action_/i.test(base)) return true;
+  if (/^Grimmic_Sensor$/i.test(base)) return true;
+  if (GIMMICK_META_RE.test(base)) return true;
   return false;
 }
 
-export function hideMeasures(clone, extra) {
-  const nodes = clone.querySelectorAll('[id]');
+function isGimmickPartId(id) {
+  return GIMMICK_PART_RE.test(String(id || '').replace(/(_FL)+$/g, ''));
+}
+
+/**
+ * Detach animated Grimmic(k)_* parts + collect Acton/Sensor transforms as metadata.
+ * Call after SizeView normalize, before stripReferenceMarkers.
+ * @returns {{ parts: {id:string, node:Element}[], meta: {id:string, transform:string}[] }}
+ */
+export function extractGimmickParts(clone) {
+  const parts = [];
+  const meta = [];
+  if (!clone) return { parts, meta };
+  const nodes = Array.prototype.slice.call(clone.querySelectorAll('[id]'));
   for (let i = 0; i < nodes.length; i++) {
-    const id = nodes[i].getAttribute('id') || '';
+    const el = nodes[i];
+    if (!el || !el.parentNode) continue;
+    const id = el.getAttribute('id') || '';
+    const base = id.replace(/(_FL)+$/g, '');
+    if (isGimmickPartId(base)) {
+      el.parentNode.removeChild(el);
+      parts.push({ id: base, node: el });
+      continue;
+    }
+    if (/^Grimmic_Sensor$/i.test(base) || GIMMICK_META_RE.test(base)) {
+      meta.push({ id: base, transform: el.getAttribute('transform') || '' });
+    }
+  }
+  return { parts, meta };
+}
+
+/** Parse SVG matrix(...) / translate(...) → translation tx,ty. */
+function readTransformTranslate(transform) {
+  const text = String(transform || '').trim();
+  if (!text) return { x: 0, y: 0 };
+  const mat = /matrix\s*\(\s*([^)]+)\)/i.exec(text);
+  if (mat) {
+    const parts = mat[1].split(/[\s,]+/).map(Number);
+    if (parts.length >= 6 && parts.every((n) => !isNaN(n))) {
+      return { x: parts[4], y: parts[5] };
+    }
+  }
+  const tr = /translate\s*\(\s*([^)]+)\)/i.exec(text);
+  if (tr) {
+    const parts = tr[1].split(/[\s,]+/).map(Number);
+    if (parts.length >= 1 && !isNaN(parts[0])) {
+      return { x: parts[0], y: parts.length > 1 && !isNaN(parts[1]) ? parts[1] : 0 };
+    }
+  }
+  return { x: 0, y: 0 };
+}
+
+/**
+ * Primary catalog SizeView translate under a cloned root (artboard cell origin).
+ * SizeView / SizeView_N only — never SizeViewArm (inner arm frame, e.g. Vest).
+ */
+function readPrimarySizeViewTranslate(root) {
+  if (!root) return null;
+  const nodes = root.querySelectorAll('[id]');
+  for (let i = 0; i < nodes.length; i++) {
+    const id = String(nodes[i].getAttribute('id') || '').replace(/(_FL)+$/g, '');
+    if (!isSizeViewId(id)) continue;
+    return readTransformTranslate(nodes[i].getAttribute('transform'));
+  }
+  return null;
+}
+
+/** Move SizeView origin to (0,0) so unit / weapon / wear from different artboards stack. */
+function normalizeCloneToSizeViewOrigin(clone) {
+  if (!clone) return clone;
+  const off = readPrimarySizeViewTranslate(clone);
+  if (off) {
+    clone.setAttribute(
+      'transform',
+      'matrix(1,0,0,1,' + -off.x + ',' + -off.y + ')'
+    );
+  } else {
+    clone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
+  }
+  return clone;
+}
+
+/** Remove reference markers after metadata read — keeps them out of bbox / pixels. */
+export function stripReferenceMarkers(clone, extra) {
+  if (!clone) return;
+  const nodes = Array.prototype.slice.call(clone.querySelectorAll('[id]'));
+  for (let i = 0; i < nodes.length; i++) {
+    const el = nodes[i];
+    if (!el || !el.parentNode) continue;
+    const id = el.getAttribute('id') || '';
     if (isReferenceMarkerId(id) || (extra && extra(id))) {
-      nodes[i].setAttribute('display', 'none');
+      el.parentNode.removeChild(el);
     }
   }
 }
 
+/** @deprecated name — strips reference markers (no longer display:none only). */
+export function hideMeasures(clone, extra) {
+  stripReferenceMarkers(clone, extra);
+}
+
 export function cloneArtGroup(parsed, groupId) {
   if (!parsed || !groupId) return null;
-  const src = parsed.getElementById(groupId);
+  const resolved = resolvePreviewArtGroupId(groupId) || groupId;
+  let src = parsed.getElementById(resolved);
+  if (!src && resolved !== groupId) src = parsed.getElementById(groupId);
   if (!src) return null;
   const clone = src.cloneNode(true);
+  // Drop catalog artboard placement on root, then align by inner SizeView origin.
   clone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
+  normalizeCloneToSizeViewOrigin(clone);
   return clone;
 }
 
@@ -404,7 +737,9 @@ export function weaponClone(parsed, groupName) {
   const resolved = resolvePreviewArtGroupId(groupName) || groupName;
   const clone = cloneArtGroup(parsed, resolved);
   if (!clone) return null;
-  hideMeasures(clone);
+  // Detach animated gimmicks; strip SizeView/Pivot/Action/Sensor before raster.
+  extractGimmickParts(clone);
+  stripReferenceMarkers(clone);
   return clone;
 }
 
@@ -448,105 +783,662 @@ function hideNode(el) {
   el.style.display = 'none';
 }
 
+function layerIdBase(id) {
+  return String(id || '').replace(/(_FL)+$/g, '');
+}
+
+function isArmLayerId(id) {
+  return LAYER_ARM_RE.test(layerIdBase(id));
+}
+
+function isBottomLayerId(id) {
+  return LAYER_BOTTOM_RE.test(layerIdBase(id));
+}
+
+function isTopLayerId(id) {
+  return LAYER_TOP_RE.test(layerIdBase(id));
+}
+
+/**
+ * Keep only direct children that belong to `kind`.
+ * Arms stay under arms (below body); Asset_Unit_Arm_* must not remain in body/top.
+ */
 function filterSkinLayer(clone, kind) {
-  const rootId = clone.getAttribute('id') || '';
-  const nodes = clone.querySelectorAll('[id]');
-  for (let i = 0; i < nodes.length; i++) {
-    const el = nodes[i];
+  if (!clone) return;
+  stripReferenceMarkers(clone);
+  const kids = Array.prototype.slice.call(clone.children || []);
+  for (let i = 0; i < kids.length; i++) {
+    const el = kids[i];
+    if (!el || el.nodeType !== 1) continue;
     const id = el.getAttribute('id') || '';
-    const arm = LAYER_ARM_RE.test(id);
-    const measure = id.indexOf('SizeView') === 0 || id.indexOf('ColliderBody') === 0;
-    if (measure || arm) {
-      if (!(kind === 'arms' && arm)) hideNode(el);
-      continue;
+    if (!id) continue;
+    const arm = isArmLayerId(id);
+    const bottom = isBottomLayerId(id);
+    const top = isTopLayerId(id);
+    let keep = false;
+    if (kind === 'arms') keep = arm;
+    else if (kind === 'assetBottom') keep = bottom;
+    else if (kind === 'assetTop') keep = top;
+    else if (kind === 'body') {
+      // Body = torso pieces that are not arm / bottom / top.
+      keep = !arm && !bottom && !top && !isReferenceMarkerId(id);
     }
-    if (kind === 'arms') {
-      if (id !== rootId) hideNode(el);
-      continue;
-    }
-    if (kind === 'body') {
-      if (LAYER_TOP_RE.test(id) || LAYER_BOTTOM_RE.test(id)) hideNode(el);
-      else if (!LAYER_BODY_RE.test(id) && /^Pivot_/i.test(id)) hideNode(el);
-    } else if (kind === 'assetBottom') {
-      if (!LAYER_BOTTOM_RE.test(id) && id !== rootId) {
-        if (LAYER_BODY_RE.test(id) || LAYER_TOP_RE.test(id) || /^Pivot_/i.test(id)) hideNode(el);
-      }
-    } else if (kind === 'assetTop') {
-      if (!LAYER_TOP_RE.test(id) && id !== rootId) {
-        if (LAYER_BODY_RE.test(id) || LAYER_BOTTOM_RE.test(id) || /^Pivot_/i.test(id)) hideNode(el);
-      }
-    }
+    if (!keep) hideNode(el);
   }
 }
 
-function armPoseTransform(parsed, hold, which) {
-  const name = hold === 'hold_Gun_2' ? 'Action_hold_Gun_2' : 'Action_hold_Gun';
-  const group = parsed.getElementById(name);
-  if (!group) return '';
-  const re = which === 1 ? /^Arm_1/i : /^Arm_2/i;
+function armPoseWhich(base) {
+  if (/^Arm_1$/i.test(base) || /^Asset_Arm_1$/i.test(base) || /^Asset_Unit_Arm_1$/i.test(base)) {
+    return 1;
+  }
+  if (/^Arm_2$/i.test(base) || /^Asset_Arm_2$/i.test(base) || /^Asset_Unit_Arm_2$/i.test(base)) {
+    return 2;
+  }
+  return 0;
+}
+
+function parseAffineMatrix(transform) {
+  const text = String(transform || '').trim();
+  const m = /matrix\s*\(\s*([^)]+)\)/i.exec(text);
+  if (!m) return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+  const p = m[1].split(/[\s,]+/).map(Number);
+  return {
+    a: Number.isFinite(p[0]) ? p[0] : 1,
+    b: Number.isFinite(p[1]) ? p[1] : 0,
+    c: Number.isFinite(p[2]) ? p[2] : 0,
+    d: Number.isFinite(p[3]) ? p[3] : 1,
+    e: Number.isFinite(p[4]) ? p[4] : 0,
+    f: Number.isFinite(p[5]) ? p[5] : 0,
+  };
+}
+
+function mulAffine(A, B) {
+  return {
+    a: A.a * B.a + A.c * B.b,
+    b: A.b * B.a + A.d * B.b,
+    c: A.a * B.c + A.c * B.d,
+    d: A.b * B.c + A.d * B.d,
+    e: A.a * B.e + A.c * B.f + A.e,
+    f: A.b * B.e + A.d * B.f + A.f,
+  };
+}
+
+function invAffine(M) {
+  const det = M.a * M.d - M.b * M.c;
+  if (!det) return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+  const id = 1 / det;
+  return {
+    a: M.d * id,
+    b: -M.b * id,
+    c: -M.c * id,
+    d: M.a * id,
+    e: (M.c * M.f - M.d * M.e) * id,
+    f: (M.b * M.e - M.a * M.f) * id,
+  };
+}
+
+function affineToAttr(M) {
+  return (
+    'matrix(' +
+    M.a +
+    ',' +
+    M.b +
+    ',' +
+    M.c +
+    ',' +
+    M.d +
+    ',' +
+    M.e +
+    ',' +
+    M.f +
+    ')'
+  );
+}
+
+function findDirectArmRoot(actionGroup, which) {
+  if (!actionGroup) return null;
+  const kids = actionGroup.children || [];
+  for (let i = 0; i < kids.length; i++) {
+    const el = kids[i];
+    if (!el || el.nodeType !== 1) continue;
+    if (armPoseWhich(layerIdBase(el.getAttribute('id') || '')) === which) return el;
+  }
+  // Nested fallback (duplicate ids across catalog).
+  const nodes = actionGroup.querySelectorAll('[id]');
+  for (let i = 0; i < nodes.length; i++) {
+    if (armPoseWhich(layerIdBase(nodes[i].getAttribute('id') || '')) === which) {
+      return nodes[i];
+    }
+  }
+  return null;
+}
+
+/**
+ * Read pose matrix source under Asset_Unit_Arm_N.
+ * Prefer Art_1_Arm; SizeViewArm only as authored Action_* fallback (never an attach host).
+ */
+function findArmPoseInner(armRoot) {
+  if (!armRoot) return null;
+  let artArm = null;
+  let sizeViewArm = null;
+  const kids = armRoot.children || [];
+  for (let i = 0; i < kids.length; i++) {
+    const base = layerIdBase(kids[i].getAttribute('id') || '');
+    if (/^Art_1_Arm$/i.test(base) || /^Art_Arm$/i.test(base)) return kids[i];
+    if (!sizeViewArm && /^SizeViewArm$/i.test(base)) sizeViewArm = kids[i];
+  }
+  const nodes = armRoot.querySelectorAll('[id]');
+  for (let i = 0; i < nodes.length; i++) {
+    const base = layerIdBase(nodes[i].getAttribute('id') || '');
+    if (!artArm && (/^Art_1_Arm$/i.test(base) || /^Art_Arm$/i.test(base))) {
+      artArm = nodes[i];
+      break;
+    }
+    if (!sizeViewArm && /^SizeViewArm$/i.test(base)) sizeViewArm = nodes[i];
+  }
+  return artArm || sizeViewArm;
+}
+
+/**
+ * Attach host for arm / vest pieces — Art_1_Arm / Art_Arm only.
+ * Never SizeViewArm (stripReferenceMarkers deletes it).
+ */
+function findArmAttachHost(armRoot) {
+  if (!armRoot) return null;
+  const kids = armRoot.children || [];
+  for (let i = 0; i < kids.length; i++) {
+    const base = layerIdBase(kids[i].getAttribute('id') || '');
+    if (/^Art_1_Arm$/i.test(base) || /^Art_Arm$/i.test(base)) return kids[i];
+  }
+  const nodes = armRoot.querySelectorAll('[id]');
+  for (let i = 0; i < nodes.length; i++) {
+    const base = layerIdBase(nodes[i].getAttribute('id') || '');
+    if (/^Art_1_Arm$/i.test(base) || /^Art_Arm$/i.test(base)) return nodes[i];
+  }
+  return null;
+}
+
+function findPrimarySizeViewEl(group) {
+  if (!group) return null;
   const nodes = group.querySelectorAll('[id]');
   for (let i = 0; i < nodes.length; i++) {
-    const id = nodes[i].getAttribute('id') || '';
-    if (!re.test(id)) continue;
-    return nodes[i].getAttribute('transform') || '';
+    const base = layerIdBase(nodes[i].getAttribute('id') || '');
+    if (/^SizeView(_\d+)?$/i.test(base)) return nodes[i];
   }
-  return '';
+  return null;
 }
 
-function applyModelArmPose(clone, parsed, hold) {
-  const nodes = clone.querySelectorAll('[id]');
-  for (let i = 0; i < nodes.length; i++) {
-    const id = nodes[i].getAttribute('id') || '';
-    const base = id.replace(/(_FL)+$/g, '');
-    let which = 0;
-    if (/^Arm_1/i.test(base) || /^Asset_Arm_1$/i.test(base)) which = 1;
-    else if (/^Arm_2/i.test(base) || /^Asset_Arm_2$/i.test(base)) which = 2;
-    if (!which) continue;
-    const transform = armPoseTransform(parsed, hold, which);
-    if (transform) nodes[i].setAttribute('transform', transform);
+/**
+ * Pose in SizeView space: inv(SizeView) * Asset_Unit_Arm * Art_1_Arm|SizeViewArm.
+ * Never return the raw Asset_Unit_Arm catalog-slot translate alone.
+ */
+function armPoseLocalMatrix(parsed, hold, which) {
+  const name = hold === 'hold_Gun_2' ? 'Action_hold_Gun_2' : 'Action_hold_Gun';
+  const group = parsed.getElementById(name);
+  if (!group) return null;
+  const armRoot = findDirectArmRoot(group, which);
+  if (!armRoot) return null;
+  const inner = findArmPoseInner(armRoot);
+  const svEl = findPrimarySizeViewEl(group);
+  const svM = parseAffineMatrix(svEl && svEl.getAttribute('transform'));
+  const armM = parseAffineMatrix(armRoot.getAttribute('transform'));
+  const artM = parseAffineMatrix(inner && inner.getAttribute('transform'));
+  return mulAffine(mulAffine(invAffine(svM), armM), artM);
+}
+
+/** @deprecated name kept — returns SizeView-local pose attr for logging/tests. */
+function armPoseTransform(parsed, hold, which) {
+  const m = armPoseLocalMatrix(parsed, hold, which);
+  return m ? affineToAttr(m) : '';
+}
+
+/** Identity affine. */
+function identityAffine() {
+  return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+}
+
+function translateAffine(x, y) {
+  return { a: 1, b: 0, c: 0, d: 1, e: x || 0, f: y || 0 };
+}
+
+/**
+ * Delta pose for arm wrappers: poseLocal * inv(idleLocal).
+ * Cancels shared Art_1_Arm scale (~0.37) so wrappers never double-scale.
+ */
+function armDeltaPoseMatrix(parsed, hold, which, idleLocal) {
+  const poseLocal = armPoseLocalMatrix(parsed, hold, which);
+  if (!poseLocal) return identityAffine();
+  if (!idleLocal) return poseLocal;
+  return mulAffine(poseLocal, invAffine(idleLocal));
+}
+
+/**
+ * Idle / Action local matrix from an arm socket already under a SizeView-normalized root.
+ * local = inv(SizeView) * ArmRoot * Art_1_Arm|SizeViewArm — same basis as armPoseLocalMatrix.
+ */
+function armSocketLocalMatrix(rig, armRoot) {
+  if (!rig || !armRoot) return identityAffine();
+  const inner = findArmPoseInner(armRoot);
+  const svEl = findPrimarySizeViewEl(rig);
+  const svM = parseAffineMatrix(svEl && svEl.getAttribute('transform'));
+  const armM = parseAffineMatrix(armRoot.getAttribute('transform'));
+  const artM = parseAffineMatrix(inner && inner.getAttribute('transform'));
+  return mulAffine(mulAffine(invAffine(svM), armM), artM);
+}
+
+/**
+ * Apply delta pose onto ArmWrap_1|2 only (never nested Art_1_Arm).
+ */
+function applyModelArmPose(armsLayer, parsed, hold, idle1, idle2) {
+  if (!armsLayer || !parsed || !hold) return;
+  for (let which = 1; which <= 2; which++) {
+    const wrap = armsLayer.querySelector('[id="ArmWrap_' + which + '"]');
+    if (!wrap) continue;
+    const idle = which === 1 ? idle1 : idle2;
+    const delta = armDeltaPoseMatrix(parsed, hold, which, idle);
+    const bp = {
+      x: Number(wrap.getAttribute('data-bp-x')) || 0,
+      y: Number(wrap.getAttribute('data-bp-y')) || 0,
+    };
+    setArmWrapTransform(wrap, bp, delta);
   }
 }
 
 /**
- * Unit layers + optional held weapon + active wear (vest over arms, helmet, shield).
- * @param {Document} parsed Unit_Template doc
- * @param {string} groupId skin group
- * @param {{ hold?: string, group?: string }|null} spec
- * @param {object} [pack] when set, weapon/wear clones from domain files
- * @param {{ vestArt?: string, topArt?: string, shieldArt?: string }|null} [wear]
+ * Asset_Arm_Default_* = unit default arms · Asset_Arm_<Other> (Vest/custom) = wear/item arms.
+ * Both packs split into independent Asset_Arm_1|2 (never one centered blob).
+ * Catalog cell offsets live on those arm roots — zero to (0,0) before snap.
  */
-export function modelHoldNodes(parsed, groupId, spec, pack, wear) {
-  const bottom = cloneArtGroup(parsed, groupId);
-  const arms = cloneArtGroup(parsed, groupId);
-  const body = cloneArtGroup(parsed, groupId);
-  const top = cloneArtGroup(parsed, groupId);
-  if (!bottom && !arms && !body && !top) return [];
-  if (bottom) filterSkinLayer(bottom, 'assetBottom');
-  if (arms) {
-    filterSkinLayer(arms, 'arms');
-    if (spec && spec.hold) applyModelArmPose(arms, parsed, spec.hold);
-  }
-  if (body) filterSkinLayer(body, 'body');
-  if (top) filterSkinLayer(top, 'assetTop');
-  const nodes = [];
-  if (bottom) nodes.push(bottom);
-  if (arms) nodes.push(arms);
-  if (wear && wear.vestArt && pack) {
-    const vest = cloneWearArt(pack, wear.vestArt);
-    if (vest.node) {
-      if (arms) applyVestArmTransformsFrom(vest.node, arms);
-      else applyVestArmIdleFromSkin(vest.node, parsed, groupId);
-      nodes.push(vest.node);
+export function normalizeArmPackClone(clone) {
+  if (!clone) return clone;
+  clone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
+  const nodes = clone.querySelectorAll('[id]');
+  for (let i = 0; i < nodes.length; i++) {
+    const el = nodes[i];
+    const base = layerIdBase(el.getAttribute('id') || '');
+    if (
+      /^Asset_Arm_[12]$/i.test(base) ||
+      /^Asset_Unit_Arm_[12]$/i.test(base) ||
+      /^Arm_[12]$/i.test(base)
+    ) {
+      el.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
     }
   }
-  if (spec && spec.group) {
-    const gun = pack
-      ? cloneWeaponFromPack(pack, spec.group)
-      : weaponClone(parsed, spec.group);
-    if (gun) nodes.push(gun);
+  return clone;
+}
+
+/** @deprecated name — use normalizeArmPackClone (Default + Vest/custom). */
+export function normalizeArmDefaultPackClone(clone) {
+  return normalizeArmPackClone(clone);
+}
+
+/** Parent pack ids: Asset_Arm_Default_* or Asset_Arm_<Name> (not Asset_Arm_1|2 alone). */
+function isArmPackArtId(groupId) {
+  const id = String(groupId || '');
+  if (/^Asset_Arm_[12]$/i.test(id)) return false;
+  return /^Asset_Arm_/i.test(id);
+}
+
+/** Find Asset_Arm_N / Arm_N only under `packRoot` (duplicate ids — never document.getElementById). */
+function findArmChildInPack(packRoot, which) {
+  if (!packRoot) return null;
+  const kids = packRoot.children || [];
+  for (let i = 0; i < kids.length; i++) {
+    const el = kids[i];
+    if (!el || el.nodeType !== 1) continue;
+    if (armPoseWhich(layerIdBase(el.getAttribute('id') || '')) === which) return el;
   }
-  if (body) nodes.push(body);
-  if (top) nodes.push(top);
+  return findArmRootIn(packRoot, which);
+}
+
+function findSizeViewArmIn(armRoot) {
+  if (!armRoot) return null;
+  const kids = armRoot.children || [];
+  for (let i = 0; i < kids.length; i++) {
+    const base = layerIdBase(kids[i].getAttribute('id') || '');
+    if (/^SizeViewArm$/i.test(base)) return kids[i];
+  }
+  const nodes = armRoot.querySelectorAll('[id]');
+  for (let i = 0; i < nodes.length; i++) {
+    if (/^SizeViewArm$/i.test(layerIdBase(nodes[i].getAttribute('id') || ''))) {
+      return nodes[i];
+    }
+  }
+  return null;
+}
+
+function findPivotArmIn(armRoot) {
+  if (!armRoot) return null;
+  const nodes = armRoot.querySelectorAll('[id]');
+  for (let i = 0; i < nodes.length; i++) {
+    if (/^Pivot_Arm$/i.test(layerIdBase(nodes[i].getAttribute('id') || ''))) {
+      return nodes[i];
+    }
+  }
+  return null;
+}
+
+/**
+ * Split Asset_Arm_1|2 out of parent Asset_Arm_* pack (scoped query only).
+ * @returns {{ arm1: Element|null, arm2: Element|null }}
+ */
+function extractArmPairFromPack(parsed, packId) {
+  if (!parsed || !packId) return { arm1: null, arm2: null };
+  const resolved = resolvePreviewArtGroupId(packId) || packId;
+  const src = parsed.getElementById(resolved) || parsed.getElementById(packId);
+  if (!src) return { arm1: null, arm2: null };
+  const pack = src.cloneNode(true);
+  normalizeArmPackClone(pack);
+  const arm1 = findArmChildInPack(pack, 1);
+  const arm2 = findArmChildInPack(pack, 2);
+  if (arm1 && arm1.parentNode) arm1.parentNode.removeChild(arm1);
+  if (arm2 && arm2.parentNode) arm2.parentNode.removeChild(arm2);
+  if (arm1) arm1.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
+  if (arm2) arm2.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
+  return { arm1, arm2 };
+}
+
+/** Default arm pack when parts.armArtId is empty. */
+const FALLBACK_ARM_PACK_ID = 'Asset_Arm_Default_1';
+
+/** Held item scale at grip (currentSlot). */
+const HELD_AT_PIVOT_SCALE = 0.75;
+
+/**
+ * Resolve arm pack id — empty → Asset_Arm_Default_1.
+ */
+function resolveArmPackId(parts, parsed) {
+  const raw = parts && parts.armArtId != null ? String(parts.armArtId).trim() : '';
+  if (raw) return raw;
+  if (
+    parsed &&
+    (parsed.getElementById(FALLBACK_ARM_PACK_ID) ||
+      parsed.getElementById(resolvePreviewArtGroupId(FALLBACK_ARM_PACK_ID)))
+  ) {
+    return FALLBACK_ARM_PACK_ID;
+  }
+  return FALLBACK_ARM_PACK_ID;
+}
+
+/**
+ * Affine of `el` relative to `root` (parent-first chain).
+ */
+function localMatrixUnderRoot(root, el) {
+  if (!el) return identityAffine();
+  const chain = [];
+  let cur = el;
+  while (cur && cur !== root) {
+    if (cur.nodeType === 1) chain.push(cur);
+    cur = cur.parentNode;
+  }
+  let M = identityAffine();
+  for (let i = chain.length - 1; i >= 0; i--) {
+    M = mulAffine(M, parseAffineMatrix(chain[i].getAttribute('transform')));
+  }
+  return M;
+}
+
+/**
+ * Marker position in `root` local space.
+ * Prefer authored transform translate (detached clones often cannot getBBox).
+ */
+function markerCenterUnderRoot(root, el) {
+  if (!el) return { x: 0, y: 0 };
+  const M = localMatrixUnderRoot(root, el);
+  let cx = 0;
+  let cy = 0;
+  try {
+    if (el.ownerSVGElement) {
+      const bb = el.getBBox();
+      if (bb && (bb.width > 0 || bb.height > 0)) {
+        cx = bb.x + bb.width * 0.5;
+        cy = bb.y + bb.height * 0.5;
+      }
+    }
+  } catch (err) {
+    /* detached / empty — use transform origin */
+  }
+  return {
+    x: M.a * cx + M.c * cy + M.e,
+    y: M.b * cx + M.d * cy + M.f,
+  };
+}
+
+function findPivotByBaseIn(root, baseName) {
+  if (!root || !baseName) return null;
+  const nodes = root.querySelectorAll('[id]');
+  for (let i = 0; i < nodes.length; i++) {
+    if (pivotIdMatches(nodes[i].getAttribute('id') || '', baseName)) {
+      return nodes[i];
+    }
+  }
+  return null;
+}
+
+/**
+ * SizeView-local point: rootOff (from normalizeCloneToSizeViewOrigin) + child
+ * under Template_PlaceHold. Cancels catalog cell (-327,-157.6) so arms sit at
+ * the same (0,0) basis as Asset_Body_* / Asset_Eye_*.
+ */
+function blueprintPointInSizeView(rig, el) {
+  if (!el) return { x: 0, y: 0 };
+  const rootOff = readTransformTranslate(rig.getAttribute('transform'));
+  const child = markerCenterUnderRoot(rig, el);
+  return { x: rootOff.x + child.x, y: rootOff.y + child.y };
+}
+
+/**
+ * Read Template_PlaceHold as Blueprint coords only (never rendered).
+ * Always normalize SizeView → (0,0) then use rootOff + childOff.
+ */
+function readTemplateBlueprint(parsed) {
+  if (!parsed) return null;
+  const src =
+    parsed.getElementById(UNIT_RIG_GROUP_ID) ||
+    parsed.getElementById(resolvePreviewArtGroupId(UNIT_RIG_GROUP_ID));
+  if (!src) return null;
+  const rig = src.cloneNode(true);
+  // SizeView at (-327,-157.6) → root translate (+327,+157.6); children stay authored.
+  normalizeCloneToSizeViewOrigin(rig);
+  const arm1 = findArmRootIn(rig, 1);
+  const arm2 = findArmRootIn(rig, 2);
+  const sva1 = arm1 && findSizeViewArmIn(arm1);
+  const sva2 = arm2 && findSizeViewArmIn(arm2);
+  const pivArm =
+    (arm1 && findPivotArmIn(arm1)) || findPivotByBaseIn(rig, 'Pivot_Arm');
+  const outfitTop = findPivotByBaseIn(rig, 'Pivot_Outfit_Top');
+  const outfitBottom = findPivotByBaseIn(rig, 'Pivot_Outfit_Bottom');
+  // When SizeViewArm shares the cell with SizeView, net ≈ (0,0); else residual offset.
+  const arm1c = sva1
+    ? blueprintPointInSizeView(rig, sva1)
+    : arm1
+      ? blueprintPointInSizeView(rig, arm1)
+      : { x: 0, y: 0 };
+  const arm2c = sva2
+    ? blueprintPointInSizeView(rig, sva2)
+    : arm2
+      ? blueprintPointInSizeView(rig, arm2)
+      : { x: 0, y: 0 };
+  const piv = pivArm
+    ? blueprintPointInSizeView(rig, pivArm)
+    : { x: arm1c.x, y: arm1c.y };
+  return {
+    arm1: arm1c,
+    arm2: arm2c,
+    pivotArm: piv,
+    /** Pivot_Arm relative to arm1 SizeViewArm center — held grip offset. */
+    pivotArmRel: { x: piv.x - arm1c.x, y: piv.y - arm1c.y },
+    outfitTop: outfitTop
+      ? blueprintPointInSizeView(rig, outfitTop)
+      : { x: 0, y: 0 },
+    outfitBottom: outfitBottom
+      ? blueprintPointInSizeView(rig, outfitBottom)
+      : { x: 0, y: 0 },
+    idle1: armSocketLocalMatrix(rig, arm1),
+    idle2: armSocketLocalMatrix(rig, arm2),
+  };
+}
+
+/**
+ * Align Asset_Arm_N so its SizeViewArm center → (0,0), keep Art_1_Arm scale,
+ * then strip SizeViewArm / Pivot_* (never nest under Template Art_1_Arm).
+ */
+function prepareArmPieceForWrapper(srcArm) {
+  if (!srcArm) return null;
+  const arm = srcArm;
+  arm.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
+  const sva = findSizeViewArmIn(arm);
+  let cx = 0;
+  let cy = 0;
+  if (sva) {
+    const c = markerCenterUnderRoot(arm, sva);
+    cx = c.x;
+    cy = c.y;
+  }
+  arm.setAttribute('transform', 'matrix(1,0,0,1,' + -cx + ',' + -cy + ')');
+  // Keep Art_1_Arm authored scale (~0.37) — do not identity it.
+  stripReferenceMarkers(arm);
+  return arm;
+}
+
+function setArmWrapTransform(wrap, bpCenter, delta) {
+  if (!wrap) return;
+  const T = translateAffine(bpCenter.x, bpCenter.y);
+  const D = delta || identityAffine();
+  wrap.setAttribute('transform', affineToAttr(mulAffine(T, D)));
+}
+
+/**
+ * Build clean ArmWrap_1|2 from Blueprint + Asset_Arm packs.
+ * Vest (when wear.vestArt set from active loadout only) shares the same wrap at (0,0)
+ * after SizeViewArm normalize — never a sibling vest layer / leftover pack.
+ */
+function buildBlueprintArmsLayer(parsed, parts, spec, pack, wear, bp) {
+  const layer = document.createElementNS(SVG_NS, 'g');
+  layer.setAttribute('id', 'Compose_Arms');
+  layer.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
+  if (!bp) return layer;
+
+  const packId = resolveArmPackId(parts, parsed);
+  const pair = extractArmPairFromPack(parsed, packId);
+  // Active Vest only — extract Arm_1|2 pieces; discard the vest pack shell.
+  let vestPair = { arm1: null, arm2: null };
+  const vestArt =
+    wear && wear.vestArt && String(wear.vestArt).trim()
+      ? String(wear.vestArt).trim()
+      : '';
+  if (vestArt) {
+    const vestParsed =
+      (pack && getParsedArtForGroup(pack, vestArt)) || parsed;
+    vestPair = extractArmPairFromPack(vestParsed, vestArt);
+  }
+
+  for (let which = 1; which <= 2; which++) {
+    const wrap = document.createElementNS(SVG_NS, 'g');
+    wrap.setAttribute('id', 'ArmWrap_' + which);
+    const bpCenter = which === 1 ? bp.arm1 : bp.arm2;
+    wrap.setAttribute('data-bp-x', String(bpCenter.x));
+    wrap.setAttribute('data-bp-y', String(bpCenter.y));
+    const idle = which === 1 ? bp.idle1 : bp.idle2;
+    const delta =
+      spec && spec.hold
+        ? armDeltaPoseMatrix(parsed, spec.hold, which, idle)
+        : identityAffine();
+    setArmWrapTransform(wrap, bpCenter, delta);
+
+    const defArm = prepareArmPieceForWrapper(
+      which === 1 ? pair.arm1 : pair.arm2
+    );
+    if (defArm) wrap.appendChild(defArm);
+    // Same ArmWrap as Default — Blueprint (0,0) + Action delta together.
+    const vestArm = prepareArmPieceForWrapper(
+      which === 1 ? vestPair.arm1 : vestPair.arm2
+    );
+    if (vestArm) wrap.appendChild(vestArm);
+
+    if (which === 1 && spec && spec.group && !isWearArtGroupId(spec.group)) {
+      // Holdable only — weaponClone/cloneArtGroup SizeView-normalize before strip.
+      const gun = pack
+        ? cloneWeaponFromPack(pack, spec.group)
+        : weaponClone(parsed, spec.group);
+      if (gun) {
+        const held = document.createElementNS(SVG_NS, 'g');
+        held.setAttribute('id', 'Held_At_Pivot');
+        const ox = bp.pivotArmRel.x;
+        const oy = bp.pivotArmRel.y;
+        held.setAttribute(
+          'transform',
+          'matrix(' +
+            HELD_AT_PIVOT_SCALE +
+            ',0,0,' +
+            HELD_AT_PIVOT_SCALE +
+            ',' +
+            ox +
+            ',' +
+            oy +
+            ')'
+        );
+        // Keep SizeView→(0,0) root from cloneArtGroup (do not wipe to identity).
+        held.appendChild(gun);
+        wrap.appendChild(held);
+      }
+    }
+    layer.appendChild(wrap);
+  }
+  return layer;
+}
+
+/**
+ * Build arms layer for custom compose (Blueprint wrappers — no Template DOM).
+ */
+function buildCustomArmsRoot(parsed, parts) {
+  if (!parsed) return null;
+  const bp = readTemplateBlueprint(parsed);
+  return buildBlueprintArmsLayer(parsed, parts, null, null, null, bp);
+}
+
+/**
+ * Assemble unit: Template_PlaceHold = Blueprint coords only.
+ * Order: bottom → arms (+ active Vest inside ArmWrap) → body → eye → top/helm/shield.
+ * wear must come from resolveActiveWearSpec (active === true only).
+ * Never push Asset_Arm_Vest_* as its own layer.
+ */
+function composeOnTemplate(parsed, parts, spec, pack, wear) {
+  if (!parsed || !parts) return [];
+  const bp = readTemplateBlueprint(parsed);
+  const arms = buildBlueprintArmsLayer(parsed, parts, spec, pack, wear, bp);
+
+  const nodes = [];
+  if (parts.bottomArtId) {
+    const bottom = cloneArtGroup(parsed, parts.bottomArtId);
+    if (bottom) {
+      stripReferenceMarkers(bottom);
+      nodes.push(bottom);
+    }
+  }
+  if (arms && arms.childNodes.length) nodes.push(arms);
+  if (parts.bodyArtId) {
+    const body = cloneArtGroup(parsed, parts.bodyArtId);
+    if (body) {
+      stripReferenceMarkers(body);
+      nodes.push(body);
+    }
+  }
+  if (parts.eyeArtId) {
+    const eye = cloneArtGroup(parsed, parts.eyeArtId);
+    if (eye) {
+      stripReferenceMarkers(eye);
+      nodes.push(eye);
+    }
+  }
+  if (parts.topArtId) {
+    const top = cloneArtGroup(parsed, parts.topArtId);
+    if (top) {
+      stripReferenceMarkers(top);
+      nodes.push(top);
+    }
+  }
+  // Active Helmet / Shield overlays only — Vest is already inside ArmWrap.
   if (wear && wear.topArt && pack) {
     const helm = cloneWearArt(pack, wear.topArt);
     if (helm.node) nodes.push(helm.node);
@@ -556,6 +1448,28 @@ export function modelHoldNodes(parsed, groupId, spec, pack, wear) {
     if (shield.node) nodes.push(shield.node);
   }
   return nodes;
+}
+
+/**
+ * Unit layers via Template_PlaceHold + part recipe (preset or custom).
+ * `groupId` kept for callers; parts drive compose when provided or derived.
+ * @param {Document} parsed Unit_Catalog doc
+ * @param {string} groupId legacy skin id (unused when parts set)
+ * @param {{ hold?: string, group?: string }|null} spec
+ * @param {object} [pack]
+ * @param {{ vestArt?: string, topArt?: string, shieldArt?: string }|null} [wear]
+ * @param {{ bodyArtId?: string, armArtId?: string, eyeArtId?: string, topArtId?: string, bottomArtId?: string }|null} [parts]
+ */
+export function modelHoldNodes(parsed, groupId, spec, pack, wear, parts) {
+  let resolved = parts || null;
+  if (!resolved && groupId) {
+    // Legacy Default_skin_N / custom| key → part recipe.
+    resolved = resolvePartsFromSkinGroupId(groupId);
+  }
+  if (!resolved) {
+    resolved = resolveUnitParts({ model: 'model.unit.default_2' });
+  }
+  return composeOnTemplate(parsed, resolved, spec, pack, wear);
 }
 
 /** Extra <defs> when a hold gun lives outside Unit_Template. */
@@ -766,67 +1680,76 @@ function ensurePackPool(pack) {
   return pool;
 }
 
-/** Lazy-bake missing unit sprite into pool (no SVG draw path). */
-export function ensureUnitPoolEntry(pack, doc, unitRecord, onReady) {
-  const pool = ensurePackPool(pack);
-  if (!pool || !unitRecord) return null;
-  const groupId = closedModelGroupId(shownUnitModel(unitRecord)) || 'Default_skin_1';
-  const spec = resolveUnitWeaponSpec(doc, unitRecord);
-  const wear = resolveActiveWearSpec(doc, unitRecord);
-  const key = artPoolKeyUnit(groupId, spec, wear);
-  if (pool.has(key)) return pool.get(key);
-  if (pendingPoolBakes.has(key)) return null;
-  pendingPoolBakes.add(key);
-  const parsed = getParsedUnitArt(pack);
-  (async () => {
-    try {
-      if (!parsed) return;
-      const nodes = modelHoldNodes(parsed, groupId, spec, pack, wear);
-      if (!nodes.length) return;
-      const entry = await rasterNodesToEntry(parsed, nodes, groupId, {
-        extraDefs: extraDefsForUnitCompose(pack, spec, wear),
-      });
-      if (entry) pool.set(key, entry);
-    } finally {
-      pendingPoolBakes.delete(key);
-      if (onReady) onReady();
-    }
-  })();
-  return null;
+/** Pool / skin key — always Template+parts recipe (preset or custom). */
+function unitComposeGroupId(unitRecord) {
+  const parts = resolveUnitParts(unitRecord);
+  return customUnitSkinKey(parts) || UNIT_RIG_GROUP_ID;
 }
 
-/** Lazy-bake missing weapon-only sprite into pool (no SVG draw path). */
-export function ensureWeaponPoolEntry(pack, weaponRecord, onReady) {
-  const pool = ensurePackPool(pack);
-  if (!pool || !weaponRecord) return null;
+/** Lazy-bake unit composite. Default = Preview Pool (Draft). Pass `{ pool:'main' }` for map/Apply. */
+export function ensureUnitPoolEntry(pack, doc, unitRecord, onReady, opts) {
+  const target = resolvePoolTarget(pack, opts);
+  if (!target || !unitRecord) return null;
+  const parts = resolveUnitParts(unitRecord);
+  const groupId = unitComposeGroupId(unitRecord);
+  const spec = resolveUnitWeaponSpec(doc, unitRecord);
+  const wear = resolveActiveWearSpec(doc, unitRecord);
+  const key = artPoolKeyUnit(groupId, spec, wear, parts);
+  return schedulePoolBake(
+    target.pool,
+    key,
+    onReady,
+    async () => {
+      const parsed = getParsedUnitArt(pack);
+      if (!parsed) return null;
+      // Seed part original (weapon group) for Trail clone — same pool target.
+      if (spec && spec.group) {
+        ensureWeaponPoolEntry(
+          pack,
+          { artId: spec.group, model: spec.group },
+          null,
+          opts
+        );
+      }
+      const nodes = modelHoldNodes(parsed, groupId, spec, pack, wear, parts);
+      if (!nodes.length) return null;
+      // Measure against Template_PlaceHold SizeView (shared rig origin).
+      return rasterNodesToEntry(parsed, nodes, UNIT_RIG_GROUP_ID, {
+        extraDefs: extraDefsForUnitCompose(pack, spec, wear),
+      });
+    },
+    { promoteGameplay: target.promoteGameplay, pendTag: target.tag }
+  );
+}
+
+/** Lazy-bake weapon-only sprite. Default Preview Pool. */
+export function ensureWeaponPoolEntry(pack, weaponRecord, onReady, opts) {
+  const target = resolvePoolTarget(pack, opts);
+  if (!target || !weaponRecord) return null;
   const spec = weaponPreviewSpec(weaponRecord);
   if (!spec || !spec.group) return null;
   const key = artPoolKeyWeapon(spec.group);
-  if (pool.has(key)) return pool.get(key);
-  if (pendingPoolBakes.has(key)) return null;
-  pendingPoolBakes.add(key);
-  (async () => {
-    try {
+  return schedulePoolBake(
+    target.pool,
+    key,
+    onReady,
+    async () => {
       const resolved = resolvePreviewArtGroupId(spec.group) || spec.group;
       const gunParsed = getParsedArtForGroup(pack, resolved);
       const gun = cloneWeaponFromPack(pack, resolved);
-      if (!gun || !gunParsed) return;
-      const entry = await rasterNodesToEntry(gunParsed, [gun], resolved);
-      if (entry) pool.set(key, entry);
-    } finally {
-      pendingPoolBakes.delete(key);
-      if (onReady) onReady();
-    }
-  })();
-  return null;
+      if (!gun || !gunParsed) return null;
+      return rasterNodesToEntry(gunParsed, [gun], resolved);
+    },
+    { promoteGameplay: target.promoteGameplay, pendTag: target.tag }
+  );
 }
 
 /**
  * Weapons tab preview: unit+gun or gun-only (previewHost: unit | empty).
  */
-export function ensureWeaponHeldPoolEntry(pack, weaponRecord, onReady) {
-  const pool = ensurePackPool(pack);
-  if (!pool || !weaponRecord) return null;
+export function ensureWeaponHeldPoolEntry(pack, weaponRecord, onReady, opts) {
+  const target = resolvePoolTarget(pack, opts);
+  if (!target || !weaponRecord) return null;
   const spec = weaponPreviewSpec(weaponRecord);
   if (!spec || !spec.group) return null;
   const host =
@@ -834,45 +1757,46 @@ export function ensureWeaponHeldPoolEntry(pack, weaponRecord, onReady) {
       ? 'empty'
       : 'unit';
   if (host === 'empty') {
-    return ensureWeaponPoolEntry(pack, weaponRecord, onReady);
+    return ensureWeaponPoolEntry(pack, weaponRecord, onReady, opts);
   }
-  const groupId = 'Default_skin_1';
-  const key = artPoolKeyUnit(groupId, spec) + '|host:' + host;
-  if (pool.has(key)) return pool.get(key);
-  if (pendingPoolBakes.has(key)) return null;
-  pendingPoolBakes.add(key);
-  const parsed = getParsedUnitArt(pack);
-  (async () => {
-    try {
-      if (!parsed) return;
-      const nodes = modelHoldNodes(parsed, groupId, spec, pack);
-      if (!nodes.length) return;
-      const entry = await rasterNodesToEntry(parsed, nodes, groupId, {
+  const parts = resolveUnitParts({ model: 'model.unit.default_1' });
+  const groupId = customUnitSkinKey(parts) || UNIT_RIG_GROUP_ID;
+  const key = artPoolKeyUnit(groupId, spec, null, parts) + '|host:' + host;
+  return schedulePoolBake(
+    target.pool,
+    key,
+    onReady,
+    async () => {
+      const parsed = getParsedUnitArt(pack);
+      if (!parsed) return null;
+      // Part original: gun alone for Trail clone.
+      ensureWeaponPoolEntry(pack, weaponRecord, null, opts);
+      const nodes = modelHoldNodes(parsed, groupId, spec, pack, null, parts);
+      if (!nodes.length) return null;
+      return rasterNodesToEntry(parsed, nodes, UNIT_RIG_GROUP_ID, {
         extraDefs: extraDefsForWeaponSpec(pack, spec),
       });
-      if (entry) pool.set(key, entry);
-    } finally {
-      pendingPoolBakes.delete(key);
-      if (onReady) onReady();
-    }
-  })();
-  return null;
+    },
+    { promoteGameplay: target.promoteGameplay, pendTag: target.tag }
+  );
 }
 
+const MAIN_POOL_OPTS = Object.freeze({ pool: 'main' });
+
 /**
- * Map / tool unit icon — pixel pool only (never draws live SVG).
+ * Map / tool unit icon — Main Draw Pool only (never Draft preview).
  */
 export function buildUnitMapIcon(parsed, doc, unitRecord, x, y, width, height, pack, onPoolReady) {
-  const entry = ensureUnitPoolEntry(pack, doc, unitRecord, onPoolReady);
+  const entry = ensureUnitPoolEntry(pack, doc, unitRecord, onPoolReady, MAIN_POOL_OPTS);
   if (!entry) return null;
   return poolSpriteImage(entry, x, y, width, height);
 }
 
 /**
- * Map / tool structure icon — SAME pool entry as Settings preview (no live SVG).
+ * Map / tool structure icon — Main Draw Pool.
  */
 export function buildStructureMapIcon(parsed, doc, itemRecord, x, y, width, height, pack, onPoolReady) {
-  const entry = ensureStructurePoolEntry(pack, doc, itemRecord, onPoolReady);
+  const entry = ensureStructurePoolEntry(pack, doc, itemRecord, onPoolReady, MAIN_POOL_OPTS);
   if (!entry) {
     const wrap = document.createElementNS(SVG_NS, 'g');
     wrap.setAttribute('class', 'map-structure-icon');
@@ -894,10 +1818,10 @@ export function buildStructureMapIcon(parsed, doc, itemRecord, x, y, width, heig
 }
 
 /**
- * Map / tool vehicle icon — SAME pool entry as Settings vehicle composite.
+ * Map / tool vehicle icon — Main Draw Pool.
  */
 export function buildVehicleMapIcon(parsed, doc, itemRecord, x, y, width, height, pack, onPoolReady) {
-  const entry = ensureVehiclePoolEntry(pack, itemRecord, doc, onPoolReady);
+  const entry = ensureVehiclePoolEntry(pack, itemRecord, doc, onPoolReady, MAIN_POOL_OPTS);
   if (!entry) return null;
   return poolSpriteImage(entry, x, y, width, height);
 }
@@ -913,41 +1837,102 @@ function tagPoolEntry(entry, meta) {
   return entry;
 }
 
-function schedulePoolBake(pool, key, onReady, bakeFn) {
+/** @type {Map<string, Array<() => void>>} */
+const pendingPoolWaiters = new Map();
+
+/**
+ * @param {Map} pool
+ * @param {string} key
+ * @param {Function|null} onReady
+ * @param {() => Promise<object|null>} bakeFn
+ * @param {{ promoteGameplay?: boolean, pendTag?: string }} [bakeOpts]
+ */
+function schedulePoolBake(pool, key, onReady, bakeFn, bakeOpts) {
+  // Cache hit: return entry only. Do NOT call onReady — callers that pass
+  // refresh→renderTemplateThumb→ensure would recurse forever (stack overflow).
   if (pool.has(key)) return pool.get(key);
-  if (pendingPoolBakes.has(key)) return null;
-  pendingPoolBakes.add(key);
+  const pend = ((bakeOpts && bakeOpts.pendTag) || '') + key;
+  const promoteGameplay = !!(bakeOpts && bakeOpts.promoteGameplay);
+  if (pendingPoolBakes.has(pend)) {
+    if (onReady) {
+      const list = pendingPoolWaiters.get(pend) || [];
+      list.push(onReady);
+      pendingPoolWaiters.set(pend, list);
+    }
+    return null;
+  }
+  pendingPoolBakes.add(pend);
   (async () => {
+    let entry = null;
     try {
-      const entry = await bakeFn();
+      entry = await bakeFn();
       if (entry) {
         pool.set(key, entry);
-        // Keep gameplay pool in sync — same sprite Settings just composed.
-        const game = getGameplayArtPool();
-        if (game) game.set(key, entry);
-        else mergeIntoGameplayArtPool(new Map([[key, entry]]));
+        // Main Draw only — Draft Preview must not touch gameplay.
+        if (promoteGameplay) {
+          const game = getGameplayArtPool();
+          if (game) game.set(key, entry);
+          else mergeIntoGameplayArtPool(new Map([[key, entry]]));
+        }
       }
     } finally {
-      pendingPoolBakes.delete(key);
-      if (onReady) onReady();
+      pendingPoolBakes.delete(pend);
+      const waiters = pendingPoolWaiters.get(pend) || [];
+      pendingPoolWaiters.delete(pend);
+      // Skip onReady when bake produced nothing — avoids refreshPanel→ensure storms.
+      if (entry) {
+        if (onReady) onReady(entry);
+        for (let i = 0; i < waiters.length; i++) waiters[i](entry);
+      }
     }
   })();
   return null;
 }
 
 /** Single closed art group → pixel (Block / Shield / Vest piece alone). */
-export function ensureArtGroupPoolEntry(pack, artId, onReady) {
-  const pool = ensurePackPool(pack);
+/** Icon_Catalog groups use Icon_Red_* plate instead of SizeView. */
+function normalizeIconClone(clone) {
+  if (!clone) return clone;
+  clone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
+  const nodes = clone.querySelectorAll('[id]');
+  let plate = null;
+  for (let i = 0; i < nodes.length; i++) {
+    const id = String(nodes[i].getAttribute('id') || '').replace(/(_FL)+$/g, '');
+    if (/^Icon_Red/i.test(id)) {
+      plate = nodes[i];
+      break;
+    }
+  }
+  if (plate) {
+    const off = readTransformTranslate(plate.getAttribute('transform'));
+    clone.setAttribute(
+      'transform',
+      'matrix(1,0,0,1,' + -off.x + ',' + -off.y + ')'
+    );
+  }
+  return clone;
+}
+
+export function ensureArtGroupPoolEntry(pack, artId, onReady, opts) {
+  const target = resolvePoolTarget(pack, opts);
   const groupId = resolvePreviewArtGroupId(artId) || artId;
-  if (!pool || !groupId) return null;
+  if (!target || !groupId) return null;
   const key = artPoolKeyArtGroup(groupId);
-  return schedulePoolBake(pool, key, onReady, async () => {
-    const parsed = getParsedArtForGroup(pack, groupId);
-    const clone = cloneArtGroup(parsed, groupId);
-    if (!clone || !parsed) return null;
-    hideMeasures(clone);
-    return rasterNodesToEntry(parsed, [clone], groupId);
-  });
+  return schedulePoolBake(
+    target.pool,
+    key,
+    onReady,
+    async () => {
+      const parsed = getParsedArtForGroup(pack, groupId);
+      let clone = cloneArtGroup(parsed, groupId);
+      if (!clone || !parsed) return null;
+      if (/^Icon_/i.test(groupId)) normalizeIconClone(clone);
+      if (isArmPackArtId(groupId)) normalizeArmPackClone(clone);
+      hideMeasures(clone);
+      return rasterNodesToEntry(parsed, [clone], groupId);
+    },
+    { promoteGameplay: target.promoteGameplay, pendTag: target.tag }
+  );
 }
 
 /**
@@ -955,9 +1940,12 @@ export function ensureArtGroupPoolEntry(pack, artId, onReady) {
  * Gun keeps authored SizeView scale; one shared weaponId clones to every pivot.
  * Frame expands to footprint W×H SizeViews so Base 3×3 is not a 1-cell box.
  */
-export function ensureStructurePoolEntry(pack, doc, itemRecord, onReady) {
-  const pool = ensurePackPool(pack);
-  if (!pool || !itemRecord) return null;
+export function ensureStructurePoolEntry(pack, doc, itemRecord, onReady, opts) {
+  const target = resolvePoolTarget(pack, opts);
+  // Never sync-call onReady on early exit — refreshPanel/paint would recurse.
+  if (!target || !itemRecord) return null;
+  const pool = target.pool;
+  const bakeOpts = { promoteGameplay: target.promoteGameplay, pendTag: target.tag };
   const artId = resolveBlockArtId(itemRecord);
   const weapon =
     itemRecord.weaponId ? weaponRecordOf(doc, itemRecord.weaponId) : null;
@@ -969,132 +1957,209 @@ export function ensureStructurePoolEntry(pack, doc, itemRecord, onReady) {
   const key = artPoolKeyStructure(swatchKey, gunGroup, fp.w, fp.h);
 
   async function bakeStructure(includeGuns) {
+
     const nodes = [];
+
     const defsList = [];
+
     let measureParsed = null;
+
     let sizeViewId = '';
+
     let pivots = [];
+
     let sizeSide = 64;
+
     let lightLayers = [];
+
     if (artId) {
+
       const resolved = resolvePreviewArtGroupId(artId) || artId;
+
       const blockParsed = getParsedArtForGroup(pack, resolved);
+
       const block = cloneArtGroup(blockParsed, resolved);
+
       if (block && blockParsed) {
+
         pivots = pivotLocalOffsets(block, 'Pivot_turrent');
+
         if (!pivots.length) pivots = pivotLocalOffsets(block, 'Pivot_Turret');
+
         const sv = measureSizeViewBox(blockParsed, resolved);
+
         if (sv && typeof sv === 'string') {
+
           const parts = sv.split(/\s+/).map(Number);
+
           if (parts.length >= 4) {
+
             // Union may be SizeView_1..9 — one cell ≈ union / footprint.
+
             const uw = Math.max(parts[2], 1);
+
             const uh = Math.max(parts[3], 1);
+
             sizeSide = Math.max(uw / fp.w, uh / fp.h, 1);
+
           }
+
         }
+
         lightLayers = extractLightOverlay(block);
+
+        const svCount = countSizeViewMarkers(block);
         hideMeasures(block);
-        nodes.push(block);
+
+        // Single SizeView art + footprint W×H → scale the art (not only the collider frame).
+        if (svCount <= 1 && (fp.w > 1 || fp.h > 1)) {
+          nodes.push(wrapScaledXY([block], fp.w, fp.h, 0, 0));
+          pivots = pivots.map((p) => ({
+            x: p.x * fp.w,
+            y: p.y * fp.h,
+          }));
+        } else {
+          nodes.push(block);
+        }
+
         defsList.push(blockParsed.querySelector('defs'));
+
         measureParsed = blockParsed;
+
         sizeViewId = resolved;
+
       }
+
     }
+
     if (includeGuns && gunGroup) {
+
       const gunDefs = defsForArtGroup(pack, gunGroup);
+
       const spots = pivots.length ? pivots : [{ x: 0, y: 0 }];
+
       for (let p = 0; p < spots.length; p++) {
+
         const gun = cloneWeaponFromPack(pack, gunGroup);
+
         if (!gun) break;
+
         // scale 1 = authored SizeView; same weaponId at every Pivot_turrent.
+
         nodes.push(wrapTransformed([gun], 1, spots[p].x, spots[p].y));
+
       }
+
       if (gunDefs) defsList.push(gunDefs);
+
       if (!measureParsed) {
+
         measureParsed = getParsedArtForGroup(pack, gunGroup);
+
         sizeViewId = resolvePreviewArtGroupId(gunGroup) || gunGroup;
+
       }
+
     }
+
     // Light on = top overlay play layer.
+
     for (let i = 0; i < lightLayers.length; i++) {
+
       nodes.push(lightLayers[i]);
+
     }
+
     let entry = null;
+
     if (!nodes.length) {
+
       // No artId → color foot only (data-driven; no invented Block_*).
+
       const host = document.createElementNS(SVG_NS, 'g');
+
       const bg = document.createElementNS(SVG_NS, 'rect');
+
       bg.setAttribute('x', '0');
+
       bg.setAttribute('y', '0');
+
       bg.setAttribute('width', String(64 * fp.w));
+
       bg.setAttribute('height', String(64 * fp.h));
+
       bg.setAttribute('fill', cssColor(recordSwatch(itemRecord)));
+
       host.appendChild(bg);
+
       const unitParsed = getParsedUnitArt(pack);
+
       if (!unitParsed) return null;
+
       entry = await rasterNodesToEntry(unitParsed, [host], '', { footprint: fp });
+
     } else {
+
       entry = await rasterNodesToEntry(measureParsed, nodes, sizeViewId, {
+
         extraDefs: defsList.filter((d) => d && d !== measureParsed.querySelector('defs')),
+
         footprint: fp,
+
       });
+
     }
+
     return tagPoolEntry(entry, {
+
       footW: fp.w,
+
       footH: fp.h,
+
       pivots: pivots.slice(),
+
       sizeSide: sizeSide,
+
       kind: 'structure',
+
       bakedGuns: !!includeGuns && !!gunGroup,
+
     });
+
   }
 
-  // Always ensure hull-only sprite for live Pivot_turrent layering.
+// Always ensure hull-only sprite for live Pivot_turrent layering.
   if (gunGroup && bodyKey !== key) {
-    schedulePoolBake(pool, bodyKey, null, () => bakeStructure(false));
+    schedulePoolBake(pool, bodyKey, null, () => bakeStructure(false), bakeOpts);
   }
 
-  return schedulePoolBake(pool, key, onReady, () => bakeStructure(!!gunGroup));
+  return schedulePoolBake(pool, key, onReady, () => bakeStructure(!!gunGroup), bakeOpts);
 }
 
-/** Copy Arm_1 / Arm_2 transforms from a source group onto Vest arm nodes. */
-function applyVestArmTransformsFrom(wear, sourceRoot) {
-  if (!wear || !sourceRoot) return;
-  const pose = { 1: '', 2: '' };
-  const srcNodes = sourceRoot.querySelectorAll('[id]');
-  for (let i = 0; i < srcNodes.length; i++) {
-    const id = String(srcNodes[i].getAttribute('id') || '').replace(/(_FL)+$/g, '');
-    if (/^Arm_1$/i.test(id) || /^Asset_Arm_1$/i.test(id)) {
-      pose[1] = srcNodes[i].getAttribute('transform') || '';
-    } else if (/^Arm_2$/i.test(id) || /^Asset_Arm_2$/i.test(id)) {
-      pose[2] = srcNodes[i].getAttribute('transform') || '';
+/** Find first Asset_Unit_Arm_N / Asset_Arm_N / Arm_N under a root. */
+function findArmRootIn(root, which) {
+  if (!root) return null;
+  const nodes = root.querySelectorAll('[id]');
+  for (let i = 0; i < nodes.length; i++) {
+    if (armPoseWhich(layerIdBase(nodes[i].getAttribute('id') || '')) === which) {
+      return nodes[i];
     }
   }
-  const wearNodes = wear.querySelectorAll('[id]');
-  for (let i = 0; i < wearNodes.length; i++) {
-    const id = String(wearNodes[i].getAttribute('id') || '').replace(/(_FL)+$/g, '');
-    let which = 0;
-    if (/^Arm_1/i.test(id) || /^Asset_Arm_1/i.test(id)) which = 1;
-    else if (/^Arm_2/i.test(id) || /^Asset_Arm_2/i.test(id)) which = 2;
-    if (!which || !pose[which]) continue;
-    wearNodes[i].setAttribute('transform', pose[which]);
-  }
+  return null;
 }
 
-/** Copy idle Arm_1 / Arm_2 transforms from skin onto Vest arm nodes. */
-function applyVestArmIdleFromSkin(wear, unitParsed, skinId) {
-  if (!wear || !unitParsed) return;
-  const skin = cloneArtGroup(unitParsed, skinId);
-  if (!skin) return;
-  applyVestArmTransformsFrom(wear, skin);
-}
-
+/**
+ * Helmet / Shield overlay only — Vest must never become a sibling layer
+ * (vest arms live only inside ArmWrap via buildBlueprintArmsLayer).
+ */
 function cloneWearArt(pack, artId) {
   if (!pack || !artId) return { node: null, defs: null };
+  if (/^Asset_Arm_Vest/i.test(String(artId))) {
+    return { node: null, defs: null };
+  }
   const wearParsed = getParsedArtForGroup(pack, artId);
   const node = cloneArtGroup(wearParsed, artId);
-  if (node) hideMeasures(node);
+  if (node) stripReferenceMarkers(node);
   return {
     node,
     defs: wearParsed ? wearParsed.querySelector('defs') : null,
@@ -1102,48 +2167,36 @@ function cloneWearArt(pack, artId) {
 }
 
 /**
- * Wear composite: Vest follows arm pose; Helmet/Top on top layer; Shield overlays unit.
+ * Wear item preview: Vest → ArmWrap only (same Blueprint as Arm).
+ * Top / Shield → unit + overlay layer (never vest pack as leftover node).
  */
 export function composeWearHoldNodes(pack, itemRecord) {
   const artId = resolvePreviewArtGroupId(itemRecord.artId) || itemRecord.artId || '';
   if (!artId) return null;
-  const skinId = 'Default_skin_1';
+  const parts = resolveUnitParts({ model: 'model.unit.default_1' });
+  const skinId = customUnitSkinKey(parts) || UNIT_RIG_GROUP_ID;
   const unitParsed = getParsedUnitArt(pack);
   if (!unitParsed) return null;
   const wearParsed = getParsedArtForGroup(pack, artId);
-  const wear = cloneArtGroup(wearParsed, artId);
   const defsList = [];
   if (wearParsed) defsList.push(wearParsed.querySelector('defs'));
 
-  const isVest = /^Asset_Arm_Vest/i.test(artId);
-  const isTop = /^Asset_Top_/i.test(artId);
-
-  if (isVest && wear) {
-    // Wear = equip over arms (do not replace skin arms). Vest follows idle Arm transforms.
-    hideMeasures(wear);
-    applyVestArmIdleFromSkin(wear, unitParsed, skinId);
-    const bottom = cloneArtGroup(unitParsed, skinId);
-    const arms = cloneArtGroup(unitParsed, skinId);
-    const body = cloneArtGroup(unitParsed, skinId);
-    const top = cloneArtGroup(unitParsed, skinId);
-    if (bottom) filterSkinLayer(bottom, 'assetBottom');
-    if (arms) filterSkinLayer(arms, 'arms');
-    if (body) filterSkinLayer(body, 'body');
-    if (top) filterSkinLayer(top, 'assetTop');
-    const nodes = [];
-    if (bottom) nodes.push(bottom);
-    if (arms) nodes.push(arms);
-    nodes.push(wear);
-    if (body) nodes.push(body);
-    if (top) nodes.push(top);
+  // Vest: only Asset_Arm_1|2 inside ArmWrap — discard original vest pack offset.
+  if (/^Asset_Arm_Vest/i.test(artId)) {
+    const nodes = composeOnTemplate(unitParsed, parts, null, pack, {
+      vestArt: artId,
+    });
     return { nodes, defsList, skinId, unitParsed };
   }
 
-  const nodes = modelHoldNodes(unitParsed, skinId, null, pack);
-  if (wear) {
-    hideMeasures(wear);
-    if (isTop) nodes.push(wear);
-    else nodes.push(wear);
+  const nodes = composeOnTemplate(unitParsed, parts, null, pack, null);
+  if (/^Asset_Top_/i.test(artId) || /shiled|shield/i.test(artId)) {
+    const wear = cloneArtGroup(wearParsed, artId);
+    if (wear) {
+      hideMeasures(wear);
+      stripReferenceMarkers(wear);
+      nodes.push(wear);
+    }
   }
   return { nodes, defsList, skinId, unitParsed };
 }
@@ -1151,26 +2204,60 @@ export function composeWearHoldNodes(pack, itemRecord) {
 /**
  * Item wear: Layer1 Unit skin + Layer2 vest/helmet/shield art.
  */
-export function ensureWearPoolEntry(pack, itemRecord, onReady) {
-  const pool = ensurePackPool(pack);
-  if (!pool || !itemRecord) return null;
+export function ensureWearPoolEntry(pack, itemRecord, onReady, opts) {
+  const target = resolvePoolTarget(pack, opts);
+  if (!target || !itemRecord) return null;
   const artId = resolvePreviewArtGroupId(itemRecord.artId) || itemRecord.artId || '';
   if (!artId) return null;
-  const skinId = 'Default_skin_1';
+  const parts = resolveUnitParts({ model: 'model.unit.default_1' });
+  const skinId = customUnitSkinKey(parts) || UNIT_RIG_GROUP_ID;
   const key = artPoolKeyWear(skinId, artId);
-  return schedulePoolBake(pool, key, onReady, async () => {
-    const composed = composeWearHoldNodes(pack, itemRecord);
-    if (!composed || !composed.nodes.length) return null;
-    return rasterNodesToEntry(composed.unitParsed, composed.nodes, composed.skinId, {
-      extraDefs: composed.defsList,
-    });
-  });
+  return schedulePoolBake(
+    target.pool,
+    key,
+    onReady,
+    async () => {
+      const composed = composeWearHoldNodes(pack, itemRecord);
+      if (!composed || !composed.nodes.length) return null;
+      return rasterNodesToEntry(composed.unitParsed, composed.nodes, UNIT_RIG_GROUP_ID, {
+        extraDefs: composed.defsList,
+      });
+    },
+    { promoteGameplay: target.promoteGameplay, pendTag: target.tag }
+  );
+}
+
+/**
+ * Resolve unit sheet like applyEditorMap.findDocUnitRow (case / id fallbacks).
+ */
+function findDocUnitRecord(doc, unitId) {
+  if (!unitId || !doc || !doc.units) return null;
+  const raw = String(unitId).trim();
+  if (!raw) return null;
+  if (doc.units[raw]) return doc.units[raw];
+  const upper = raw.toUpperCase();
+  if (doc.units[upper]) return doc.units[upper];
+  const snake = raw.replace(/([a-z])([A-Z])/g, '$1_$2').toUpperCase();
+  if (snake !== upper && doc.units[snake]) return doc.units[snake];
+  const keys = Object.keys(doc.units);
+  for (let i = 0; i < keys.length; i++) {
+    const key = keys[i];
+    const row = doc.units[key];
+    if (!row) continue;
+    const keyUpper = String(key).toUpperCase();
+    if (keyUpper === upper || keyUpper === snake) return row;
+    const rid = row.id != null ? String(row.id) : '';
+    if (rid === raw || rid.toUpperCase() === upper || rid.toUpperCase() === snake) {
+      return row;
+    }
+  }
+  return null;
 }
 
 /**
  * Build vehicle layer nodes for Settings bake.
- * Seat = snap of startUnitDriven only when set (with active wear) — not a hardcoded ghost.
- * Turrets parented at Pivot_turrent local (same +Y art space as hull).
+ * Pivot_Unit = driver seat only · Pivot_turrent = guns only (never invent gun at 0,0 seat).
+ * Draw stack: hull → driver → turrets.
  */
 export function composeVehicleLayerNodes(pack, record, doc) {
   const artId = record && typeof record.artId === 'string' ? record.artId.trim() : '';
@@ -1185,10 +2272,11 @@ export function composeVehicleLayerNodes(pack, record, doc) {
   const hull = cloneArtGroup(vehicleParsed, hullId);
   if (!hull) return null;
 
+  // Seat vs turret pivots are independent channels — do not share fallbacks.
   const seat = pivotLocalOffset(hull, 'Pivot_Unit') || { x: 0, y: 0 };
   let turrets = pivotLocalOffsets(hull, 'Pivot_turrent');
   if (!turrets.length) turrets = pivotLocalOffsets(hull, 'Pivot_Turret');
-  if (!turrets.length) turrets = [{ x: 0, y: 0 }];
+  // No authored turret pivot → no gun layer (never drop a gun on the seat origin).
   const lightLayers = extractLightOverlay(hull);
   hideMeasures(hull);
 
@@ -1197,21 +2285,28 @@ export function composeVehicleLayerNodes(pack, record, doc) {
 
   let skinId = '-';
   let wearKey = '-';
-  const unitRecord =
-    drivenId && doc && doc.units ? doc.units[drivenId] : null;
+  const unitRecord = drivenId ? findDocUnitRecord(doc, drivenId) : null;
   if (unitRecord) {
-    skinId = closedModelGroupId(shownUnitModel(unitRecord)) || 'Default_skin_1';
+    const parts = resolveUnitParts(unitRecord);
+    skinId = unitComposeGroupId(unitRecord);
     const wear = resolveActiveWearSpec(doc, unitRecord);
     wearKey =
       (wear.vestArt || '-') +
       '/' +
       (wear.topArt || '-') +
       '/' +
-      (wear.shieldArt || '-');
+      (wear.shieldArt || '-') +
+      '/' +
+      (parts.bodyArtId || '') +
+      '/' +
+      (parts.armArtId || '') +
+      '/' +
+      (parts.eyeArtId || '');
     const unitParsed = getParsedUnitArt(pack);
     if (unitParsed) {
-      const unitNodes = modelHoldNodes(unitParsed, skinId, null, pack, wear);
+      const unitNodes = modelHoldNodes(unitParsed, skinId, null, pack, wear, parts);
       if (unitNodes.length) {
+        // Driver only at Pivot_Unit.
         layers.push(wrapTransformed(unitNodes, 1, seat.x, seat.y));
         defsList.push(unitParsed.querySelector('defs'));
         const wearDefs = extraDefsForUnitCompose(pack, null, wear);
@@ -1225,8 +2320,8 @@ export function composeVehicleLayerNodes(pack, record, doc) {
   const weapon =
     record && record.weaponId ? weaponRecordOf(doc, record.weaponId) : null;
   const gunGroup = weapon ? resolveMountGunGroup(weapon) : '';
-  if (gunGroup) {
-    // Parent guns to each Pivot_turrent in hull local space (authored +Y).
+  if (gunGroup && turrets.length) {
+    // Guns only at Pivot_turrent_* — after driver in layer order.
     for (let t = 0; t < turrets.length; t++) {
       const gun = cloneWeaponFromPack(pack, gunGroup);
       if (!gun) break;
@@ -1249,6 +2344,7 @@ export function composeVehicleLayerNodes(pack, record, doc) {
     layers,
     defsList,
     vehicleParsed,
+    seatPivot: { x: seat.x, y: seat.y },
     turretPivots: turrets.slice(),
   };
 }
@@ -1256,17 +2352,37 @@ export function composeVehicleLayerNodes(pack, record, doc) {
 /**
  * Vehicle: hull + unit + weapon → one pixel sprite (fixes live-SVG scale blowup).
  */
-export function ensureVehiclePoolEntry(pack, record, doc, onReady) {
-  const pool = ensurePackPool(pack);
-  if (!pool || !record) return null;
+export function ensureVehiclePoolEntry(pack, record, doc, onReady, opts) {
+  const target = resolvePoolTarget(pack, opts);
+  if (!target || !record) return null;
   const composed = composeVehicleLayerNodes(pack, record, doc);
-  if (!composed) return null;
+  if (!composed) {
+    const artId = record.artId || record.id || '';
+    const want = vehicleStateArtGroupId(artId, 'Driven');
+    console.warn(
+      '[artPool] vehicle compose failed — missing SVG group',
+      want,
+      '(artId=' + artId + ')'
+    );
+    if (pack) {
+      if (!Array.isArray(pack.artPoolWarnings)) pack.artPoolWarnings = [];
+      pack.artPoolWarnings.push(
+        'Vehicle art missing: asked ' + want + ' for artId=' + artId
+      );
+    }
+    // No sync onReady — missing art must not refreshPanel/paint forever.
+    return null;
+  }
   const key = artPoolKeyVehicle(
     composed.artId,
     composed.skinId + '|' + (composed.wearKey || '-'),
     composed.gunGroup
   );
-  return schedulePoolBake(pool, key, onReady, async () => {
+  return schedulePoolBake(
+    target.pool,
+    key,
+    onReady,
+    async () => {
     const again = composeVehicleLayerNodes(pack, record, doc);
     if (!again || !again.layers.length) return null;
     const entry = await rasterNodesToEntry(again.vehicleParsed, again.layers, again.hullId, {
@@ -1280,7 +2396,9 @@ export function ensureVehiclePoolEntry(pack, record, doc, onReady) {
       pivots: again.turretPivots || [],
       kind: 'vehicle',
     });
-  });
+    },
+    { promoteGameplay: target.promoteGameplay, pendTag: target.tag }
+  );
 }
 
 /**
@@ -1289,92 +2407,190 @@ export function ensureVehiclePoolEntry(pack, record, doc, onReady) {
  * @returns {{ host: SVGGElement, cell: {x:number,y:number,w:number,h:number}, content: {x:number,y:number,w:number,h:number}|null, defs: Element|null } | null}
  */
 export function composeStructureLayers(parsed, doc, itemRecord, pack) {
+
   const swatch = cssColor(recordSwatch(itemRecord));
+
   const fp = itemFootprint(itemRecord);
+
   const artId = resolveBlockArtId(itemRecord);
+
   const weapon =
+
     itemRecord && itemRecord.weaponId ? weaponRecordOf(doc, itemRecord.weaponId) : null;
+
   const gunGroup = weapon ? resolveMountGunGroup(weapon) : '';
 
+
+
   const host = document.createElementNS(SVG_NS, 'g');
+
   host.setAttribute('class', 'structure-layers');
 
+
+
   const bg = document.createElementNS(SVG_NS, 'rect');
+
   bg.setAttribute('class', 'structure-foot');
+
   bg.setAttribute('x', '0');
+
   bg.setAttribute('y', '0');
+
   bg.setAttribute('width', String(64 * fp.w));
+
   bg.setAttribute('height', String(64 * fp.h));
+
   bg.setAttribute('rx', '3');
+
   bg.setAttribute('fill', swatch);
+
   bg.setAttribute('stroke', '#2a2010');
+
   bg.setAttribute('stroke-width', '2');
+
   host.appendChild(bg);
 
+
+
   let defs = null;
+
   let measureDoc = parsed || null;
+
   let pivots = [];
+
   let lightLayers = [];
 
+
+
   if (artId && pack) {
+
     const resolved = resolvePreviewArtGroupId(artId) || artId;
+
     const blockParsed = getParsedArtForGroup(pack, resolved);
+
     const block = cloneArtGroup(blockParsed, resolved);
+
     if (block && blockParsed) {
+
       pivots = pivotLocalOffsets(block, 'Pivot_turrent');
+
       if (!pivots.length) pivots = pivotLocalOffsets(block, 'Pivot_Turret');
+
       lightLayers = extractLightOverlay(block);
+
+      const svCount = countSizeViewMarkers(block);
       hideMeasures(block);
-      host.appendChild(block);
+
+      if (svCount <= 1 && (fp.w > 1 || fp.h > 1)) {
+        host.appendChild(wrapScaledXY([block], fp.w, fp.h, 0, 0));
+        pivots = pivots.map((p) => ({
+          x: p.x * fp.w,
+          y: p.y * fp.h,
+        }));
+      } else {
+        host.appendChild(block);
+      }
+
       const srcDefs = blockParsed.querySelector('defs');
+
       if (srcDefs) defs = srcDefs.cloneNode(true);
+
       measureDoc = blockParsed;
+
     }
+
   }
+
+
 
   if (gunGroup && pack) {
+
     const spots = pivots.length ? pivots : [{ x: 0, y: 0 }];
+
     for (let p = 0; p < spots.length; p++) {
+
       const gun = cloneWeaponFromPack(pack, gunGroup);
+
       if (!gun) break;
+
       gun.setAttribute('class', 'structure-gun');
+
       host.appendChild(wrapTransformed([gun], 1, spots[p].x, spots[p].y));
+
     }
+
     const gunDefs = defsForArtGroup(pack, gunGroup);
+
     if (gunDefs) {
+
       if (!defs) defs = gunDefs.cloneNode(true);
+
       else {
+
         const kids = gunDefs.childNodes;
+
         for (let k = 0; k < kids.length; k++) defs.appendChild(kids[k].cloneNode(true));
+
       }
+
     }
+
   } else if (gunGroup && measureDoc) {
+
     const gun = weaponCloneWithSizeView(measureDoc, gunGroup);
+
     if (gun) {
+
       gun.setAttribute('class', 'structure-gun');
+
       host.appendChild(gun);
+
     }
+
   }
+
+
 
   for (let i = 0; i < lightLayers.length; i++) {
+
     host.appendChild(lightLayers[i]);
+
   }
+
+
 
   const metrics = measureStructureHost(measureDoc, host, defs);
+
   let cell = metrics.cell || { x: 0, y: 0, w: 64, h: 64 };
+
   // Multi SizeView_1..N (Base 3×3) = authored true size; don't multiply footprint again.
+
   if ((metrics.sizeCount || 0) <= 1) {
+
     cell = expandCellForFootprint(cell, fp) || cell;
+
   }
+
   bg.setAttribute('x', String(cell.x));
+
   bg.setAttribute('y', String(cell.y));
+
   bg.setAttribute('width', String(cell.w));
+
   bg.setAttribute('height', String(cell.h));
+
   hideMeasures(host);
 
+
+
   const content = metrics.content || cell;
+
   return { host, cell, content, defs };
+
 }
+
+
+
 
 function measureStructureHost(artDoc, host, defsClone) {
   const svg = document.createElementNS(SVG_NS, 'svg');
@@ -1409,57 +2625,110 @@ function measureStructureHost(artDoc, host, defsClone) {
  * Inspector structure preview — same compose as map icons.
  */
 export function mountStructurePreviewSvg(pack, doc, itemRecord) {
+
   const artDoc = pack ? getParsedUnitArt(pack) : null;
+
   const composed = composeStructureLayers(artDoc, doc, itemRecord, pack);
+
   const svg = document.createElementNS(SVG_NS, 'svg');
+
   svg.setAttribute('width', '100%');
+
   svg.setAttribute('height', '100%');
+
   svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+
   svg.setAttribute('overflow', 'visible');
+
   svg.setAttribute('shape-rendering', 'crispEdges');
+
   svg.classList.add('editor-preview-structure');
 
+
+
   if (!composed) {
+
     svg.setAttribute('viewBox', '0 0 64 64');
+
     return svg;
+
   }
+
   if (composed.defs) svg.appendChild(composed.defs);
+
   svg.appendChild(composed.host);
 
+
+
   // Frame = union of SizeView foot + gun overflow (Unit-style expand, no gun rescale).
+
   const cell = composed.cell;
+
   const content = composed.content;
+
   let frame = cell;
+
   if (content && content.w > 0 && content.h > 0) {
+
     frame = unionSpace(cell, content) || cell;
+
   }
+
   // After hideMeasures, re-measure content once attached for accurate gun overflow.
+
   const pad = 4;
+
   svg.setAttribute(
+
     'viewBox',
+
     frame.x - pad + ' ' + (frame.y - pad) + ' ' + (frame.w + pad * 2) + ' ' + (frame.h + pad * 2)
+
   );
+
   requestAnimationFrame(() => {
+
     if (!svg.isConnected) return;
+
     let box = null;
+
     try {
+
       box = composed.host.getBBox();
+
     } catch (_) {
+
       box = null;
+
     }
+
     if (box && box.width > 0 && box.height > 0) {
+
       svg.setAttribute(
+
         'viewBox',
+
         box.x - pad + ' ' + (box.y - pad) + ' ' + (box.width + pad * 2) + ' ' + (box.height + pad * 2)
+
       );
+
     }
+
   });
+
   return svg;
+
 }
 
+
+
 /**
+
  * Bottom-tray tool thumb — pixel pool only (same entry as Settings).
+
  */
+
+
 export function renderTemplateThumb(container, doc, pack, kind, templateId, onPoolReady) {
   if (!container) return;
   container.replaceChildren();
@@ -1472,8 +2741,14 @@ export function renderTemplateThumb(container, doc, pack, kind, templateId, onPo
   svg.setAttribute('overflow', 'visible');
   svg.setAttribute('shape-rendering', 'crispEdges');
   const refresh = () => {
-    if (onPoolReady) onPoolReady();
-    else renderTemplateThumb(container, doc, pack, kind, templateId);
+    if (onPoolReady) {
+      onPoolReady();
+      return;
+    }
+    // Defer self-repaint so a sync onReady path cannot stack-overflow.
+    void Promise.resolve().then(() => {
+      renderTemplateThumb(container, doc, pack, kind, templateId);
+    });
   };
   const itemDef = doc.items && doc.items[templateId];
   const vehicleAsUnit =
@@ -1508,13 +2783,26 @@ export function renderTemplateThumb(container, doc, pack, kind, templateId, onPo
   container.appendChild(svg);
 }
 
-export function artPoolKeyUnit(groupId, spec, wear) {
+export function artPoolKeyUnit(groupId, spec, wear, parts) {
   const hold = (spec && spec.hold) || '-';
   const gun = (spec && spec.group) || '-';
   const vest = (wear && wear.vestArt) || '-';
   const top = (wear && wear.topArt) || '-';
   const shield = (wear && wear.shieldArt) || '-';
-  // u3 = unit + ItemHold weapon + active loadout wear (vest/helmet/shield).
+  const custom =
+    parts
+      ? '|C:' +
+        (parts.bodyArtId || '') +
+        '/' +
+        (parts.armArtId || '') +
+        '/' +
+        (parts.eyeArtId || '') +
+        '/' +
+        (parts.bottomArtId || '') +
+        '/' +
+        (parts.topArtId || '')
+      : '';
+  // u3 = unit + ItemHold weapon + active loadout wear (vest/helmet/shield) (+ custom parts).
   return (
     'u3:' +
     (groupId || '') +
@@ -1527,7 +2815,8 @@ export function artPoolKeyUnit(groupId, spec, wear) {
     '|T:' +
     top +
     '|S:' +
-    shield
+    shield +
+    custom
   );
 }
 
@@ -1556,6 +2845,58 @@ export function getArtPool(pack) {
   if (!pack) return null;
   if (pack.artPool) return pack.artPool;
   return artPoolByPack.get(pack) || null;
+}
+
+/**
+ * Apply → Main Draw: bake/promote only this sheet record (not theme-wide).
+ * Copies from Preview Pool when the same key already exists; otherwise lazy-bakes into Main.
+ * @param {object} pack
+ * @param {object} doc
+ * @param {string} sheetKey unitId|weaponId|itemId|…
+ * @param {object} record
+ * @param {Function} [onReady]
+ */
+export function promoteSheetRecordToMainPool(pack, doc, sheetKey, record, onReady) {
+  if (!pack || !record) return null;
+  const opts = MAIN_POOL_OPTS;
+  if (sheetKey === 'unitId') {
+    return ensureUnitPoolEntry(pack, doc, record, onReady, opts);
+  }
+  if (sheetKey === 'weaponId') {
+    if (record.kind === 'TOOL' || record.pendingCategory === 'Melee') {
+      return ensureArtGroupPoolEntry(pack, record.artId || record.model, onReady, opts);
+    }
+    return ensureWeaponHeldPoolEntry(pack, record, onReady, opts);
+  }
+  if (sheetKey === 'itemId') {
+    const kind = String(record.kind || '');
+    const itemKind = String(record.itemKind || record.pendingCategory || '');
+    const isVehicle =
+      kind === 'VEHICLE' ||
+      record.isVehicle ||
+      /^Vehicle_/i.test(String(record.artId || ''));
+    if (isVehicle) return ensureVehiclePoolEntry(pack, record, doc, onReady, opts);
+    const isWear =
+      kind === 'ARMOR' ||
+      kind === 'SHIELD' ||
+      itemKind === 'Vest' ||
+      itemKind === 'Helmet' ||
+      itemKind === 'Shield' ||
+      itemKind === 'Shield Energy' ||
+      /^Asset_Arm_Vest|^Asset_Top_|^Item_shiled/i.test(String(record.artId || ''));
+    if (isWear && record.artId) return ensureWearPoolEntry(pack, record, onReady, opts);
+    if (
+      kind === 'PLACEABLE' ||
+      record.weaponId ||
+      record.isTurret ||
+      record.isDefeatCondition ||
+      record.artId
+    ) {
+      return ensureStructurePoolEntry(pack, doc, record, onReady, opts);
+    }
+  }
+  if (onReady) onReady(null);
+  return null;
 }
 
 /**
@@ -1645,10 +2986,11 @@ export function mountPoolPreview(entry) {
 export function lookupUnitPoolEntry(pack, doc, unitRecord) {
   const pool = getArtPool(pack);
   if (!pool || !unitRecord) return null;
-  const groupId = closedModelGroupId(shownUnitModel(unitRecord)) || 'Default_skin_1';
+  const parts = resolveUnitParts(unitRecord);
+  const groupId = unitComposeGroupId(unitRecord);
   const spec = resolveUnitWeaponSpec(doc, unitRecord);
   const wear = resolveActiveWearSpec(doc, unitRecord);
-  return pool.get(artPoolKeyUnit(groupId, spec, wear)) || null;
+  return pool.get(artPoolKeyUnit(groupId, spec, wear, parts)) || null;
 }
 
 export function lookupWeaponPoolEntry(pack, weaponRecord) {
@@ -1686,95 +3028,187 @@ function probeSizeViews(measureRoot, host, svg) {
 }
 
 function measureMountedArt(parsed, nodes, sizeViewGroupId, extraDefs, footprint) {
+
   const svg = document.createElementNS(SVG_NS, 'svg');
+
   svg.setAttribute('width', '256');
+
   svg.setAttribute('height', '256');
+
   svg.style.position = 'fixed';
+
   svg.style.left = '-10000px';
+
   svg.style.top = '-10000px';
+
   svg.style.pointerEvents = 'none';
+
   const defsList = [(parsed && parsed.querySelector('defs'))].concat(extraDefs || []);
+
   svg.appendChild(mergeDefs(defsList));
+
   const host = document.createElementNS(SVG_NS, 'g');
+
   for (let i = 0; i < nodes.length; i++) {
+
     if (nodes[i]) host.appendChild(nodes[i]);
+
   }
+
   svg.appendChild(host);
+
   document.body.appendChild(svg);
 
+
+
   // SizeView lives on the raw group; layered clones hide it — probe separately.
+
   let probe = { union: null, oneSide: 0, count: 0 };
+
   if (sizeViewGroupId) {
+
     const measureRoot = cloneArtGroup(parsed, sizeViewGroupId);
+
     if (measureRoot) {
+
       const wrap = document.createElementNS(SVG_NS, 'g');
+
       wrap.setAttribute('opacity', '0');
+
       wrap.appendChild(measureRoot);
+
       host.appendChild(wrap);
+
       probe = probeSizeViews(measureRoot, host, svg);
+
       wrap.remove();
+
     }
+
   }
+
+
 
   hideMeasures(host);
+
   const content = boxInSpace(host, host, svg);
+
   svg.remove();
 
+
+
   const fallbackSide = 64;
+
   let cx = 0;
+
   let cy = 0;
+
   // cellSide = ONE SizeView (guns stay 1:1).
+
   let cellSide = probe.oneSide > 0 ? probe.oneSide : fallbackSide;
+
   let footCell = probe.union;
 
+
+
   if (footCell && footCell.w > 0 && footCell.h > 0) {
+
     cx = footCell.x + footCell.w / 2;
+
     cy = footCell.y + footCell.h / 2;
+
     // Base SizeView_1..9 already authored as true W×H — do not multiply footprint again.
+
     // Only invent expansion when art has a single SizeView but pack footprint is larger.
+
     if (probe.count <= 1 && footprint) {
+
       const one = {
+
         x: cx - cellSide / 2,
+
         y: cy - cellSide / 2,
+
         w: cellSide,
+
         h: cellSide,
+
       };
+
       footCell = expandCellForFootprint(one, footprint) || footCell;
+
       cx = footCell.x + footCell.w / 2;
+
       cy = footCell.y + footCell.h / 2;
+
     }
+
   } else if (content && content.w > 0 && content.h > 0) {
+
     cx = content.x + content.w / 2;
+
     cy = content.y + content.h / 2;
+
     if (footprint) {
+
       footCell = expandCellForFootprint(
+
         { x: cx - cellSide / 2, y: cy - cellSide / 2, w: cellSide, h: cellSide },
+
         footprint
+
       );
+
       if (footCell) {
+
         cx = footCell.x + footCell.w / 2;
+
         cy = footCell.y + footCell.h / 2;
+
       }
+
     }
+
   }
+
+
 
   // Frame may be rectangular (fabric footprint); bake uses max side as square pad.
+
   let frameSide = cellSide;
+
   if (footCell && footCell.w > 0 && footCell.h > 0) {
+
     frameSide = Math.max(frameSide, footCell.w, footCell.h);
+
   }
+
   if (content && content.w > 0 && content.h > 0) {
+
     const left = cx - content.x;
+
     const right = content.x + content.w - cx;
+
     const top = cy - content.y;
+
     const bottom = content.y + content.h - cy;
+
     const need = Math.max(left, right, top, bottom) * 2;
+
     if (need > frameSide) frameSide = need;
+
   }
+
   frameSide += Math.max(2, cellSide * 0.04);
 
+
+
   return { cx, cy, cellSide, frameSide, footCell };
+
 }
+
+
+
 
 async function rasterNodesToEntry(parsed, nodes, sizeViewGroupId, opts) {
   if (!nodes || !nodes.length) return null;
@@ -1880,12 +3314,14 @@ function collectUnitJobs(pack, skins, weaponGroups) {
   for (let i = 0; i < uids.length; i++) {
     const record = units[uids[i]];
     if (!record || record.pending) continue;
-    const groupId = closedModelGroupId(shownUnitModel(record)) || 'Default_skin_1';
-    add(
-      groupId,
-      resolveUnitWeaponSpec(docLite, record),
-      resolveActiveWearSpec(docLite, record)
-    );
+    const parts = resolveUnitParts(record);
+    const groupId = unitComposeGroupId(record);
+    const wear = resolveActiveWearSpec(docLite, record);
+    const spec = resolveUnitWeaponSpec(docLite, record);
+    const key = artPoolKeyUnit(groupId, spec, wear, parts);
+    if (seen[key]) continue;
+    seen[key] = true;
+    jobs.push({ key, groupId, spec, wear: wear || null, parts });
   }
   return jobs;
 }
@@ -1958,9 +3394,16 @@ export async function buildArtPool(pack, onProgress) {
       done += 1;
       continue;
     }
-    const nodes = modelHoldNodes(parsed, job.groupId, job.spec, pack, job.wear);
+    const nodes = modelHoldNodes(
+      parsed,
+      job.groupId,
+      job.spec,
+      pack,
+      job.wear,
+      job.parts || null
+    );
     if (nodes.length) {
-      const entry = await rasterNodesToEntry(parsed, nodes, job.groupId, {
+      const entry = await rasterNodesToEntry(parsed, nodes, UNIT_RIG_GROUP_ID, {
         extraDefs: extraDefsForUnitCompose(pack, job.spec, job.wear),
       });
       if (entry) pool.set(job.key, entry);
@@ -1979,8 +3422,31 @@ export async function buildArtPool(pack, onProgress) {
   };
   function waitBake(getHit) {
     return new Promise((resolve) => {
-      const hit = getHit(resolve);
-      if (hit) resolve(hit);
+      let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
+      let hit = null;
+      try {
+        hit = getHit(finish);
+      } catch (err) {
+        console.warn('[artPool] placeable bake threw', err);
+        finish(null);
+        return;
+      }
+      if (hit) {
+        finish(hit);
+        return;
+      }
+      // Sync miss with no scheduled callback → do not hang the loading screen.
+      setTimeout(() => {
+        if (!settled) {
+          console.warn('[artPool] placeable bake timed out / skipped');
+          finish(null);
+        }
+      }, 12000);
     });
   }
   function isWearArtId(artId) {
@@ -2004,10 +3470,12 @@ export async function buildArtPool(pack, onProgress) {
       'Building art pool · placeables ' + (i + 1) + '/' + itemIds.length
     );
     if (isVehicle) {
-      await waitBake((done) => ensureVehiclePoolEntry(pack, record, docLite, done));
+      await waitBake((done) =>
+        ensureVehiclePoolEntry(pack, record, docLite, done, MAIN_POOL_OPTS)
+      );
     } else if (isWearItem(record) && record.artId) {
       // Wear BEFORE structure — artId alone used to send Helmet/Vest into empty foot bake.
-      await waitBake((done) => ensureWearPoolEntry(pack, record, done));
+      await waitBake((done) => ensureWearPoolEntry(pack, record, done, MAIN_POOL_OPTS));
     } else if (
       record.kind === 'PLACEABLE' ||
       record.weaponId ||
@@ -2015,14 +3483,22 @@ export async function buildArtPool(pack, onProgress) {
       record.isDefeatCondition ||
       (record.artId && !isWearItem(record))
     ) {
-      await waitBake((done) => ensureStructurePoolEntry(pack, docLite, record, done));
+      await waitBake((done) =>
+        ensureStructurePoolEntry(pack, docLite, record, done, MAIN_POOL_OPTS)
+      );
     }
     if (i % 2 === 1) await yieldPaint();
   }
 
   // Gameplay draws the same sprites Settings baked.
   mergeIntoGameplayArtPool(pool);
-  report('Art pool ready · ' + pool.size + ' sprites');
+  const warns = (pack.artPoolWarnings && pack.artPoolWarnings.length) || 0;
+  report(
+    'Art pool ready · ' +
+      pool.size +
+      ' sprites' +
+      (warns ? ' · ' + warns + ' warn' : '')
+  );
   return pool;
 }
 

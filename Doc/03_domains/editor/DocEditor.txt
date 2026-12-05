@@ -1,0 +1,4 @@
+[EDITOR_DOC] Stage 3: Decoupled Pivot Lookup, Mock-up Art & Art Id vs. Icon Records
+- Pivot/Anchor IDs (`*_n`) resolved independently from Art asset loading/rendering.
+- Separation of `Art Id` (rendering/mock-up) and `Icon` (inventory/UI) across Editor, Gameplay, and Craft.
+- Verified target files: js/view/blockArt.js, js/view/vehicleArt.js, js/view/cosmetics.js, js/view/artPool.js, js/view/render.js, js/assets/closedCatalog.js, js/session/boot.js, js/session/loading.js.

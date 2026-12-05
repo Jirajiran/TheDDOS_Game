@@ -20,6 +20,7 @@ import {
   isUnitVisualReady,
 } from '../view/unitVisual.js';
 import { getGameplayArtPool } from '../view/artPool.js';
+import { ensureThemeArtReady } from './ensureThemeArt.js';
 
 const STAGE_TIMEOUT_MS = 10000;
 
@@ -126,15 +127,21 @@ export async function runLoading(onProgress, opts = {}) {
         timeoutMs: 120000,
         run: async () => {
           if (!isUnitVisualReady()) {
-            throw new Error(
-              'Unit visual not ready — boot must finish unit_template bake'
-            );
+            await ensureThemeArtReady({
+              themeId: (playMap && (playMap.themeId || (playMap.roomMeta && playMap.roomMeta.themeId))) || undefined,
+              onProgress: (pct, label) => {
+                report(5 + Math.round((pct / 100) * 15), label || 'Theme art…');
+              },
+            });
+          }
+          if (!isUnitVisualReady()) {
+            throw new Error('Unit visual not ready after theme load');
           }
           let pool = getGameplayArtPool();
           if (!pool || !pool.size) {
             pool = await buildGameplayLayerArtPool((label, done, total) => {
               report(
-                5 + Math.round(((done || 0) / Math.max(1, total || 1)) * 20),
+                20 + Math.round(((done || 0) / Math.max(1, total || 1)) * 20),
                 label || 'Art pool…'
               );
             });

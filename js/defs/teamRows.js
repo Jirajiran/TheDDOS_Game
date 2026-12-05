@@ -43,12 +43,13 @@ export function normalizeTeamRows(teams) {
 }
 
 /**
- * Teams from map doc Rules, else optional pack.teams fallback.
+ * Teams from map doc Rules. Empty array is authored blank (no pack seed).
+ * Pack fallback only when doc.teams is missing (not an array).
  * @param {object|null} doc
  * @param {object[]|null} [packTeams]
  */
 export function teamsFromDoc(doc, packTeams) {
-  if (doc && Array.isArray(doc.teams) && doc.teams.length) {
+  if (doc && Array.isArray(doc.teams)) {
     return normalizeTeamRows(doc.teams);
   }
   return normalizeTeamRows(packTeams);

@@ -496,10 +496,29 @@ export function updateBlockSystems(match, dt) {
     const b = match.blocks[i];
     if (!b.alive) continue;
 
-    const isArmed = b.isTurret || (b.isDefeatCondition && b.weaponId);
+    const armedId =
+      b.weaponId ||
+      (Array.isArray(b.weaponMounts) &&
+        b.weaponMounts.some((m) => m && m.weaponId) &&
+        (b.weaponMounts.find((m) => m && m.weaponId) || {}).weaponId);
+    const isArmed = b.isTurret || (b.isDefeatCondition && armedId);
     if (isArmed && typeof b.turretTargetAimRad === 'number') {
       if (typeof b.turretAimRad !== 'number') b.turretAimRad = 0;
       b.turretAimRad = slewAngle(b.turretAimRad, b.turretTargetAimRad, turnRate, dt);
+      // Per-mount slew (uses mount.turretTurnRate when set).
+      if (Array.isArray(b.mountRuntime) && Array.isArray(b.weaponMounts)) {
+        for (let m = 0; m < b.mountRuntime.length; m++) {
+          const rt = b.mountRuntime[m];
+          const mount = b.weaponMounts[m];
+          if (!rt || typeof rt.targetAimRad !== 'number') continue;
+          const rate =
+            mount && mount.turretTurnRate != null
+              ? Number(mount.turretTurnRate) || turnRate
+              : turnRate;
+          if (typeof rt.aimRad !== 'number') rt.aimRad = b.turretAimRad;
+          rt.aimRad = slewAngle(rt.aimRad, rt.targetAimRad, rate, dt);
+        }
+      }
     }
 
     if (b.isHeal && player && !b.areaTrigger) {

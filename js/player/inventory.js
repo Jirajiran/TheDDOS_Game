@@ -209,9 +209,17 @@ export function readLoadoutOrders(loadout, currentSlot = 0) {
   let weaponId = null;
   const current = slot >= 0 && slot < rows.length ? rows[slot] : null;
   if (current) {
-    const def = getItemDef(resolveItemId(current.itemId));
-    if (def && def.kind === ItemKind.WEAPON) {
-      weaponId = def.weaponId || def.id;
+    if (typeof current.weaponId === 'string' && current.weaponId) {
+      weaponId = current.weaponId;
+    } else {
+      const itemId = resolveItemId(current.itemId);
+      const def = getItemDef(itemId);
+      if (def && def.kind === ItemKind.WEAPON) {
+        weaponId = def.weaponId || def.id;
+      } else if (itemId && getWeaponDef(itemId)) {
+        // Loadout row may point at a Weapons-sheet id directly.
+        weaponId = itemId;
+      }
     }
   }
   return {

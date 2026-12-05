@@ -25,6 +25,7 @@ import {
 } from './constants.js';
 import {
   getItemDef,
+  getWeaponDef,
 } from '../../config.js';
 import {
   formatClockFromSim,
@@ -34,6 +35,17 @@ import {
   getWeaponIconHref,
   getWeaponIconLayout,
 } from '../../view/weaponBtnArt.js';
+import { weaponArtSpec } from '../../view/cosmetics.js';
+
+function resolveSlotIconId(weaponOrItemId) {
+  if (!weaponOrItemId) return '';
+  const def = getWeaponDef(weaponOrItemId) || getItemDef(weaponOrItemId);
+  if (def && typeof def.iconId === 'string' && def.iconId.trim()) {
+    return def.iconId.trim();
+  }
+  const spec = weaponArtSpec(weaponOrItemId);
+  return (spec && spec.icon) || '';
+}
 import {
   getTopWearSlotIconHref,
   getShieldWearSlotIconHref,
@@ -1204,8 +1216,10 @@ export function installPlayPanels(api) {
     let href = null;
     let layout = null;
     if (isWeapon) {
-      href = getWeaponIconHref(slot.weaponId || slot.itemId);
-      layout = getWeaponIconLayout(slot.weaponId || slot.itemId);
+      const wid = slot.weaponId || slot.itemId;
+      const iconId = resolveSlotIconId(wid);
+      href = getWeaponIconHref(wid, iconId);
+      layout = getWeaponIconLayout(wid, iconId);
     } else if (kind === 'ARMOR' && slot.itemId) {
       const def = getItemDef(slot.itemId);
       // Helmet TOP only — Editor Asset_Top_* path. Vest stays color pad (do not touch).

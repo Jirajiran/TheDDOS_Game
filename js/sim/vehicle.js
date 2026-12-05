@@ -12,7 +12,6 @@ import {
   worldToL3,
 } from '../world/occupancy.js';
 import {
-  VEHICLE_STATE_GROUPS,
   getVehicleAnchors,
   getVehicleStateArt,
   pickInteractiveArea,
@@ -77,7 +76,7 @@ let _nextVehicleId = 1;
 
 export function createVehicle(opts) {
   const o = opts || {};
-  const artId = o.artId || 'Vehicle_ArmorCar_1';
+  const artId = o.artId || 'Vehicle_ArmorCar';
   const maxHp = o.maxHp != null ? o.maxHp : 400;
   return {
     id: o.id != null ? o.id : _nextVehicleId++,
@@ -121,6 +120,23 @@ export function createVehicle(opts) {
     /** Player turret mode when human drives: MANUAL | ASSIST_BOT */
     turretMode: o.turretMode || VehicleTurretMode.ASSIST_BOT,
     weaponId: o.weaponId || DEFAULT_VEHICLE_WEAPON,
+    weaponMounts: Array.isArray(o.weaponMounts)
+      ? o.weaponMounts.map((m) => Object.assign({}, m))
+      : o.weaponId || DEFAULT_VEHICLE_WEAPON
+        ? [
+            {
+              weaponId: o.weaponId || DEFAULT_VEHICLE_WEAPON,
+              baseAimDeg: 0,
+              fireArcDeg: 360,
+              controlMode: o.turretMode || VehicleTurretMode.ASSIST_BOT,
+              targetPriority: 'HOSTILE',
+              turretTurnRate: 4.5,
+            },
+          ]
+        : [],
+    fireSyncMode: o.fireSyncMode === 'staggered' ? 'staggered' : 'simultaneous',
+    infiniteAmmo: !!o.infiniteAmmo,
+    mountRuntime: [],
     detectRadius: o.detectRadius != null ? o.detectRadius : 420,
     fireCooldown: 0,
     turretAimRad:
@@ -323,20 +339,18 @@ export function isVehicleTemplateId(id) {
   if (!s) return false;
   if (/^Vehicle_/i.test(s)) return true;
   if (/ArmorCar/i.test(s)) return true;
-  const keys = Object.keys(VEHICLE_STATE_GROUPS);
-  for (let i = 0; i < keys.length; i++) {
-    if (VEHICLE_STATE_GROUPS[keys[i]] === s) return true;
-  }
   return false;
 }
 
 export function normalizeVehicleArtId(templateId) {
   const s = String(templateId || '');
-  if (/_Driven$|_Empty$|_Mobility$|_Broken$/.test(s)) {
-    return s.replace(/_(Driven|Empty|Mobility|Broken)$/, '');
+  if (/_Driven$|_Empty$|_Mobility$|_Broken$/i.test(s)) {
+    return s.replace(/_(Driven|Empty|Mobility|Broken)$/i, '');
   }
-  if (/ArmorCar/i.test(s) || /^Vehicle_/i.test(s)) return s;
-  return 'Vehicle_ArmorCar_1';
+  if (/^Vehicle_/i.test(s) || /ArmorCar/i.test(s)) {
+    return s === 'Vehicle_ArmorCar_1' ? 'Vehicle_ArmorCar' : s;
+  }
+  return 'Vehicle_ArmorCar';
 }
 
 export function findVehicleById(match, id) {

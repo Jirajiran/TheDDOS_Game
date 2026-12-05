@@ -301,25 +301,21 @@ export function initMatchGameplay(match, options = {}) {
   if (hostDoc) {
     bindHostSeatFromDoc(match, hostDoc);
     const sheet = match.hostUnitSheet;
-    if (sheet) {
-      const loadout = Array.isArray(sheet.startingLoadout)
-        ? sheet.startingLoadout
-        : [];
-      worn = applyStartingLoadout(
-        match.inventory,
-        loadout,
-        sheet.currentSlot != null ? sheet.currentSlot : 0
-      );
-      match.wornArmorTopSlot =
-        worn.wornArmorTopSlot != null ? worn.wornArmorTopSlot : -1;
-      match.wornArmorVestSlot =
-        worn.wornArmorVestSlot != null ? worn.wornArmorVestSlot : -1;
-      match.wornArmorSlot = match.wornArmorVestSlot;
-      match.wornShieldSlot = worn.wornShieldSlot;
-      match.activeHotbar = worn.activeHotbar;
-      match.startingWeaponId = worn.activeWeaponId;
-      match.hotbar = match.inventory;
-    }
+    // Always replace FlatLand seed when Host seat map is bound (even empty sheet).
+    const loadout =
+      sheet && Array.isArray(sheet.startingLoadout) ? sheet.startingLoadout : [];
+    const slot = sheet && sheet.currentSlot != null ? sheet.currentSlot : 0;
+    worn = applyStartingLoadout(match.inventory, loadout, slot);
+    match.wornArmorTopSlot =
+      worn.wornArmorTopSlot != null ? worn.wornArmorTopSlot : -1;
+    match.wornArmorVestSlot =
+      worn.wornArmorVestSlot != null ? worn.wornArmorVestSlot : -1;
+    match.wornArmorSlot = match.wornArmorVestSlot;
+    match.wornShieldSlot = worn.wornShieldSlot;
+    match.activeHotbar = worn.activeHotbar;
+    // Unarmed host loadout stays null — never invent sheet.defaultWeapon.
+    match.startingWeaponId = worn.activeWeaponId || null;
+    match.hotbar = match.inventory;
   }
 
   spawnPlayerNearWorldCenter(match);

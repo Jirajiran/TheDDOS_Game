@@ -188,7 +188,14 @@ function factorScores(unit, combat, pack, bb, base, match) {
     f[Goal.SUICIDE_ATTACK] -= base[Goal.SUICIDE_ATTACK] || 0;
   }
 
-  if (lowHp) {
+  // Unarmed: never seek engage/melee — flee threats only.
+  if (!unit.weaponId) {
+    f[Goal.SURVIVE_RETREAT] += 520;
+    f[Goal.ELIMINATE_PLAYER] -= (base[Goal.ELIMINATE_PLAYER] || 0) + 200;
+    f[Goal.ELIMINATE_TARGET] -= (base[Goal.ELIMINATE_TARGET] || 0) + 200;
+    f[Goal.SUICIDE_ATTACK] -= (base[Goal.SUICIDE_ATTACK] || 0) + 200;
+    f[Goal.DESTROY_BASE] -= (base[Goal.DESTROY_BASE] || 0) + 100;
+  } else if (lowHp) {
     f[Goal.SURVIVE_RETREAT] += 40;
   } else {
     f[Goal.SURVIVE_RETREAT] -= base[Goal.SURVIVE_RETREAT] || 0;
@@ -359,7 +366,8 @@ function maybeEmitReadySkill(unit, combatTarget, actions, ctx) {
     const def = getSkillDef(id);
     const effect = def && def.effect ? def.effect : null;
     if (effect && effect.type === 'MELEE_SWING') {
-      const wantMelee = !unit.weaponId || !canShoot || close;
+      // No weapon at all → retreat path, never punch into combat.
+      const wantMelee = !!unit.weaponId && (!canShoot || close);
       if (!wantMelee) continue;
     }
     actions.push({

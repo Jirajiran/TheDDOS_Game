@@ -1001,7 +1001,7 @@
       "isVehicle": true,
       "maxStack": 1,
       "maxHp": 400,
-      "artId": "Vehicle_ArmorCar_1",
+      "artId": "Vehicle_ArmorCar",
       "modelId": "model.vehicle.armor_car_1",
       "speed": 220,
       "speedMax": 220,

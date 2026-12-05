@@ -79,6 +79,25 @@ function isVehicleItem(doc, templateId) {
   return !!(rec && (rec.kind === 'VEHICLE' || rec.isVehicle));
 }
 
+/**
+ * Weapon from loadout currentSlot only — never invent defaultWeapon
+ * (empty / unarmed Editor loadout must stay weaponId null).
+ */
+function resolveSpawnWeaponId(orders) {
+  return orders && orders.weaponId ? orders.weaponId : null;
+}
+
+/** Doc.units row loadout: Array (incl. []) wins; undefined → []. */
+function editorSheetLoadout(docSheet, archetypeFallback) {
+  if (docSheet) {
+    return Array.isArray(docSheet.startingLoadout) ? docSheet.startingLoadout : [];
+  }
+  if (archetypeFallback && Array.isArray(archetypeFallback.startingLoadout)) {
+    return archetypeFallback.startingLoadout;
+  }
+  return [];
+}
+
 /** Same wear contract as wave spawn — loadout On → unit activeArmor* / shield. */
 function applyLoadoutWear(unit, orders) {
   if (!unit) return;
@@ -136,6 +155,14 @@ function spawnPlacedVehicleFromInst(match, doc, inst) {
     armorType: tpl.armorType,
     resistPercent: tpl.resistPercent,
     weaponId: tpl.weaponId || inst.weaponId,
+    weaponMounts: Array.isArray(tpl.weaponMounts)
+      ? tpl.weaponMounts
+      : Array.isArray(inst.weaponMounts)
+        ? inst.weaponMounts
+        : undefined,
+    fireSyncMode: tpl.fireSyncMode || inst.fireSyncMode,
+    infiniteAmmo:
+      tpl.infiniteAmmo != null ? tpl.infiniteAmmo : inst.infiniteAmmo,
     detectRadius: tpl.detectRadius,
     mobilityHpRatio: tpl.mobilityHpRatio,
     mobilityRepairChance: tpl.mobilityRepairChance,
@@ -267,18 +294,20 @@ function resolveHostUnitSheet(doc, unitId) {
     const merged = Object.assign({}, packDef, docRow, {
       id: docRow.id || (resolved && resolved.id) || packDef.id || raw,
     });
-    // Editor sheet may omit / empty loadout or set speed 0 — keep pack body gear.
+    // Intentional empty Array [] must win — only fill from pack when missing entirely.
     const docLoad = docRow.startingLoadout;
     const packLoad = packDef.startingLoadout;
-    if (
-      Array.isArray(packLoad) &&
-      packLoad.length &&
-      (!Array.isArray(docLoad) || docLoad.length < 1)
-    ) {
-      merged.startingLoadout = packLoad.slice();
+    if (!Array.isArray(docLoad)) {
+      if (Array.isArray(packLoad)) {
+        merged.startingLoadout = packLoad.slice();
+      } else {
+        merged.startingLoadout = [];
+      }
       if (docRow.currentSlot == null && packDef.currentSlot != null) {
         merged.currentSlot = packDef.currentSlot;
       }
+    } else {
+      merged.startingLoadout = docLoad;
     }
     const docSkills =
       (Array.isArray(docRow.activeSkills) && docRow.activeSkills) ||
@@ -500,20 +529,15 @@ export function materializePlacedUnits(match, doc) {
         ? inst.team | 0
         : enemyTeamId(match, packTeams);
     // Player seat is only the human-controlled unit — map bots stay AI on any team.
-    const sheet =
-      (doc.units &&
-        (doc.units[inst.templateId] ||
-          doc.units[archId] ||
-          doc.units[String(inst.templateId || '').toUpperCase()])) ||
-      archetype;
+    const docSheet = findDocUnitRow(doc, inst.templateId);
+    const sheet = docSheet || archetype;
     const orders = readLoadoutOrders(
-      (sheet && sheet.startingLoadout) ||
-        (archetype && archetype.startingLoadout),
+      editorSheetLoadout(docSheet, archetype),
       (sheet && sheet.currentSlot) != null
         ? sheet.currentSlot
         : archetype && archetype.currentSlot
     );
-    const weaponId = orders.weaponId;
+    const weaponId = resolveSpawnWeaponId(orders);
     const hpLo = archetype && archetype.hpRange ? archetype.hpRange[0] : pack.enemyMaxHp;
     const hpHi = archetype && archetype.hpRange ? archetype.hpRange[1] : pack.enemyMaxHp + 4;
     const maxHp =
@@ -680,21 +704,15 @@ function spawnEditorUnitAt(match, doc, opts) {
   const pack = getBalancePack();
   const packTeams = GAME_PACK && GAME_PACK.teams;
   const team = opts.team != null ? opts.team | 0 : enemyTeamId(match, packTeams);
-  const sheet =
-    (doc &&
-      doc.units &&
-      (doc.units[opts.templateId] ||
-        doc.units[archId] ||
-        doc.units[String(opts.templateId || '').toUpperCase()])) ||
-    archetype;
+  const docSheet = findDocUnitRow(doc, opts.templateId);
+  const sheet = docSheet || archetype;
   const orders = readLoadoutOrders(
-    (sheet && sheet.startingLoadout) ||
-      (archetype && archetype.startingLoadout),
+    editorSheetLoadout(docSheet, archetype),
     (sheet && sheet.currentSlot) != null
       ? sheet.currentSlot
       : archetype && archetype.currentSlot
   );
-  const weaponId = orders.weaponId;
+  const weaponId = resolveSpawnWeaponId(orders);
   const hpLo = archetype && archetype.hpRange ? archetype.hpRange[0] : pack.enemyMaxHp;
   const hpHi = archetype && archetype.hpRange ? archetype.hpRange[1] : pack.enemyMaxHp + 4;
   const maxHp = Math.round((hpLo + hpHi) / 2);
@@ -722,6 +740,11 @@ function spawnEditorUnitAt(match, doc, opts) {
   u.aimRad = 0;
   u.weaponId = weaponId || null;
   if (weaponId) Object.assign(u, createAmmoState(weaponId));
+  else {
+    u.ammoInMag = 0;
+    u.mags = 0;
+  }
+  u.fromEditorMap = true;
   ensureUnitMorale(u);
   seedMoraleFromArchetype(u, archetype);
   ensureBlackboardStub(u);
@@ -731,7 +754,7 @@ function spawnEditorUnitAt(match, doc, opts) {
   applyLoadoutWear(u, orders);
   u.activeHotbar = orders.currentSlot || 0;
   const effective = resolveEffectiveArchetype(u, u.archetypeId);
-  if (effective) applyEffectiveArchetypeToUnit(u, effective);
+  if (effective) applyEffectiveArchetypeToUnit(u, effective, { syncWeapon: false });
   registerSenseUnit(match, u);
   return u;
 }

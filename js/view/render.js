@@ -317,11 +317,23 @@ function structureCompositeEntry(block) {
 /** Hull + seat + turrets are layered at runtime — baked composite freezes wrong unit/facing. */
 
 function drawTurretGun(ctx, block) {
-  const aim = typeof block.turretAimRad === 'number' ? block.turretAimRad : 0;
-  const frame = turretWeaponFrame(block.weaponId);
   const points = blockTurretWorldPoints(block);
+  const mounts = Array.isArray(block.weaponMounts) ? block.weaponMounts : null;
   for (let i = 0; i < points.length; i++) {
-    drawGunAt(ctx, points[i].x, points[i].y, aim, frame);
+    const mount = mounts && mounts[i];
+    const weaponId =
+      (mount && mount.weaponId) ||
+      (i === 0 ? block.weaponId : null) ||
+      block.weaponId;
+    if (!weaponId) continue;
+    const rt = block.mountRuntime && block.mountRuntime[i];
+    const aim =
+      rt && typeof rt.aimRad === 'number'
+        ? rt.aimRad
+        : typeof block.turretAimRad === 'number'
+          ? block.turretAimRad
+          : 0;
+    drawGunAt(ctx, points[i].x, points[i].y, aim, turretWeaponFrame(weaponId));
   }
 }
 
@@ -405,10 +417,15 @@ function drawTurretGuns(ctx, blocks) {
   if (!blocks) return;
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
-    if (!b || !b.alive || !b.weaponId) continue;
+    if (!b || !b.alive) continue;
+    const armed =
+      b.weaponId ||
+      (Array.isArray(b.weaponMounts) &&
+        b.weaponMounts.some((m) => m && m.weaponId));
+    if (!armed) continue;
     // Live guns at SizeView-origin pivots — skip only when bake already has guns.
     if (b._structureBakedGuns) continue;
-    const isArmed = b.isTurret || (b.isDefeatCondition && b.weaponId);
+    const isArmed = b.isTurret || (b.isDefeatCondition && armed);
     if (!isArmed) continue;
     drawTurretGun(ctx, b);
   }
@@ -502,21 +519,38 @@ function drawDrops(ctx, drops, zoom) {
  * Gun aim uses same south-art offset as drawGunAt.
  */
 function drawVehicleGuns(ctx, vehicle) {
-  if (!vehicle || !vehicle.weaponId) return;
+  const mounts = Array.isArray(vehicle && vehicle.weaponMounts)
+    ? vehicle.weaponMounts
+    : null;
+  const anyGun =
+    (vehicle && vehicle.weaponId) ||
+    (mounts && mounts.some((m) => m && m.weaponId));
+  if (!vehicle || !anyGun) return;
   const state = vehicleVisualState(vehicle);
   const anchors = getVehicleAnchors(state);
+  // Pivot_turrent only — never invent a gun at hull/seat origin (0,0).
   const locals =
     anchors && anchors.turrets && anchors.turrets.length
       ? anchors.turrets
       : anchors && anchors.turret
         ? [anchors.turret]
-        : [{ x: 0, y: 0 }];
-  const aim =
+        : [];
+  if (!locals.length) return;
+  const fallbackAim =
     typeof vehicle.turretAimRad === 'number'
       ? vehicle.turretAimRad
       : vehicle.facingRad || 0;
-  const frame = turretWeaponFrame(vehicle.weaponId);
   for (let i = 0; i < locals.length; i++) {
+    const mount = mounts && mounts[i];
+    const weaponId =
+      (mount && mount.weaponId) ||
+      (i === 0 ? vehicle.weaponId : null) ||
+      vehicle.weaponId;
+    if (!weaponId) continue;
+    const rt = vehicle.mountRuntime && vehicle.mountRuntime[i];
+    const aim =
+      rt && typeof rt.aimRad === 'number' ? rt.aimRad : fallbackAim;
+    const frame = turretWeaponFrame(weaponId);
     const world = vehicleAnchorWorld(vehicle, locals[i]);
     drawGunAt(ctx, world.x, world.y, aim, frame);
   }

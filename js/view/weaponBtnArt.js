@@ -5,13 +5,21 @@
 
 import {
   BULLET_ART_IDS,
+  ICON_ITEM_FILE,
   ITEM_HOLD_FILE,
   UNIT_TEMPLATE_FILE,
 } from '../assets/closedCatalog.js';
 
 /** Guns / bullets live in ItemHold; Action_* arm poses stay on Unit_Template. */
-const HOLD_SVG_URL = ITEM_HOLD_FILE + '?v=20261126a';
-const UNIT_SVG_URL = UNIT_TEMPLATE_FILE + '?v=20261126a';
+function holdSvgUrl() {
+  return ITEM_HOLD_FILE() + '?v=20261126a';
+}
+function unitSvgUrl() {
+  return UNIT_TEMPLATE_FILE() + '?v=20261126a';
+}
+function iconSvgUrl() {
+  return ICON_ITEM_FILE() + '?v=20261126a';
+}
 const SVG_NS = 'http://www.w3.org/2000/svg';
 
 /** @type {Map<string, HTMLImageElement|null>} */
@@ -46,13 +54,143 @@ function parseMatrixAttr(el) {
   };
 }
 
-function firstArm(group, prefix) {
+function readTransformTranslate(transform) {
+  const text = String(transform || '').trim();
+  if (!text) return { x: 0, y: 0 };
+  const mat = /matrix\s*\(\s*([^)]+)\)/i.exec(text);
+  if (mat) {
+    const parts = mat[1].split(/[\s,]+/).map(Number);
+    if (parts.length >= 6 && parts.every((n) => !isNaN(n))) {
+      return { x: parts[4], y: parts[5] };
+    }
+  }
+  return { x: 0, y: 0 };
+}
+
+function sizeViewOffsetInGroup(group) {
+  if (!group) return { x: 0, y: 0 };
   const nodes = group.querySelectorAll('[id]');
   for (let i = 0; i < nodes.length; i++) {
-    const id = nodes[i].getAttribute('id') || '';
-    if (id.indexOf(prefix) === 0) return nodes[i];
+    const id = String(nodes[i].getAttribute('id') || '').replace(/(_FL)+$/g, '');
+    if (/^SizeView(_\d+)?$/i.test(id)) {
+      return readTransformTranslate(nodes[i].getAttribute('transform'));
+    }
+  }
+  for (let i = 0; i < nodes.length; i++) {
+    const id = String(nodes[i].getAttribute('id') || '');
+    if (/^SizeView/i.test(id)) {
+      return readTransformTranslate(nodes[i].getAttribute('transform'));
+    }
+  }
+  return readTransformTranslate(group.getAttribute('transform'));
+}
+
+function mulAffine(A, B) {
+  return {
+    a: A.a * B.a + A.c * B.b,
+    b: A.b * B.a + A.d * B.b,
+    c: A.a * B.c + A.c * B.d,
+    d: A.b * B.c + A.d * B.d,
+    e: A.a * B.e + A.c * B.f + A.e,
+    f: A.b * B.e + A.d * B.f + A.f,
+  };
+}
+
+function invAffine(M) {
+  const det = M.a * M.d - M.b * M.c;
+  if (!det) return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+  const id = 1 / det;
+  return {
+    a: M.d * id,
+    b: -M.b * id,
+    c: -M.c * id,
+    d: M.a * id,
+    e: (M.c * M.f - M.d * M.e) * id,
+    f: (M.b * M.e - M.a * M.f) * id,
+  };
+}
+
+function firstArm(group, prefixes) {
+  const list = Array.isArray(prefixes) ? prefixes : [prefixes];
+  const nodes = group.querySelectorAll('[id]');
+  for (let p = 0; p < list.length; p++) {
+    const prefix = list[p];
+    for (let i = 0; i < nodes.length; i++) {
+      const id = String(nodes[i].getAttribute('id') || '').replace(/(_FL)+$/g, '');
+      if (id === prefix || id.indexOf(prefix) === 0) return nodes[i];
+    }
   }
   return null;
+}
+
+/**
+ * Inner pose under Asset_Unit_Arm / Asset_Arm — prefer Art_1_Arm (survives strip).
+ * SizeViewArm is read-only fallback for Action_* authored matrices.
+ */
+function firstArmPoseInner(armRoot) {
+  if (!armRoot) return null;
+  return (
+    firstArm(armRoot, ['Art_1_Arm', 'Art_Arm']) ||
+    firstArm(armRoot, ['SizeViewArm']) ||
+    null
+  );
+}
+
+/**
+ * inv(SizeView) * Asset_Unit_Arm|Asset_Arm * (Art_1_Arm|SizeViewArm)
+ * → pose in SizeView space (catalog slot + Action_* SizeView offset cancelled).
+ */
+function armPoseLocalFromAction(group, armPrefixes) {
+  const armRoot = firstArm(group, armPrefixes);
+  if (!armRoot) return null;
+  const svEl = firstArm(group, ['SizeView']);
+  const inner = firstArmPoseInner(armRoot);
+  const svM = parseMatrixAttr(svEl) || { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+  const armM = parseMatrixAttr(armRoot) || { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+  const artM = parseMatrixAttr(inner) || { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+  return mulAffine(mulAffine(invAffine(svM), armM), artM);
+}
+
+function isReferenceMarkerId(id) {
+  const base = String(id || '').replace(/(_FL)+$/g, '');
+  if (!base) return false;
+  if (/^SizeView/i.test(base)) return true;
+  if (/^Collider/i.test(base)) return true;
+  if (/^Pivot_/i.test(base)) return true;
+  if (/^Action_/i.test(base)) return true;
+  if (/^Grimmic_Sensor$/i.test(base)) return true;
+  if (/^Grimmick_Acton_/i.test(base)) return true;
+  if (base.indexOf('Area_interactive') === 0) return true;
+  return false;
+}
+
+function isGimmickPartId(id) {
+  return /^Grimmick?_(Barrel|PreBullet|Shiled|Asset_Shiled)/i.test(
+    String(id || '').replace(/(_FL)+$/g, '')
+  );
+}
+
+function normalizeCloneToSizeViewOrigin(clone) {
+  if (!clone) return clone;
+  const off = sizeViewOffsetInGroup(clone);
+  clone.setAttribute(
+    'transform',
+    'matrix(1,0,0,1,' + -off.x + ',' + -off.y + ')'
+  );
+  return clone;
+}
+
+function stripReferenceMarkers(clone) {
+  if (!clone) return;
+  const nodes = Array.prototype.slice.call(clone.querySelectorAll('[id]'));
+  for (let i = 0; i < nodes.length; i++) {
+    const el = nodes[i];
+    if (!el || !el.parentNode) continue;
+    const id = el.getAttribute('id') || '';
+    if (isReferenceMarkerId(id) || isGimmickPartId(id)) {
+      el.parentNode.removeChild(el);
+    }
+  }
 }
 
 const ART_ALIAS = Object.freeze({
@@ -67,17 +205,59 @@ function artKey(weaponId) {
   return ART_ALIAS[weaponId] || weaponId;
 }
 
+/**
+ * Idle local pose from Template_PlaceHold sockets (SizeView-normalized basis).
+ * Used so Action poses become delta = pose * inv(idle) — no double Art_1_Arm scale.
+ */
+function idleArmLocalFromTemplate(doc, armPrefixes) {
+  const rig =
+    doc.getElementById('Template_PlaceHold') ||
+    doc.getElementById('Defalult_Skin_2') ||
+    doc.getElementById('Default_skin_2');
+  if (!rig) return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+  // Treat Template group as the Action-like root (has SizeView + Asset_Unit_Arm_*).
+  return (
+    armPoseLocalFromAction(rig, armPrefixes) || {
+      a: 1,
+      b: 0,
+      c: 0,
+      d: 1,
+      e: 0,
+      f: 0,
+    }
+  );
+}
+
 function readActionArmPoses(doc) {
   const out = {};
   const actions = Object.keys(ACTION_GROUPS);
+  const ARM1 = ['Asset_Unit_Arm_1', 'Asset_Arm_1', 'Arm_1'];
+  const ARM2 = ['Asset_Unit_Arm_2', 'Asset_Arm_2', 'Arm_2'];
+  const idle1 = idleArmLocalFromTemplate(doc, ARM1);
+  const idle2 = idleArmLocalFromTemplate(doc, ARM2);
   for (let i = 0; i < actions.length; i++) {
     const action = actions[i];
     const group = doc.getElementById(ACTION_GROUPS[action]);
     if (!group) continue;
-    const a1 = parseMatrixAttr(firstArm(group, 'Arm_1'));
-    const a2 = parseMatrixAttr(firstArm(group, 'Arm_2'));
-    const piv = parseMatrixAttr(firstArm(group, 'Pivot_Arm_1'));
-    if (!a1 || !a2) continue;
+    // Absolute SizeView-local, then delta vs Template idle (scale cancels).
+    const pose1 = armPoseLocalFromAction(group, ARM1);
+    const pose2 = armPoseLocalFromAction(group, ARM2);
+    if (!pose1 || !pose2) continue;
+    const a1 = mulAffine(pose1, invAffine(idle1));
+    const a2 = mulAffine(pose2, invAffine(idle2));
+    // Pivot_Arm — absolute SizeView-local (grip world offset, not delta).
+    let piv = null;
+    const arm1Root = firstArm(group, ARM1);
+    if (arm1Root) {
+      const svEl = firstArm(group, ['SizeView']);
+      const pivEl =
+        firstArm(arm1Root, ['Pivot_Arm_1', 'Pivot_Arm']) ||
+        firstArm(group, ['Pivot_Arm_1', 'Pivot_Arm']);
+      const svM = parseMatrixAttr(svEl) || { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+      const armM = parseMatrixAttr(arm1Root) || { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+      const pivM = parseMatrixAttr(pivEl) || { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+      piv = mulAffine(mulAffine(invAffine(svM), armM), pivM);
+    }
     out[action] = { arm1: a1, arm2: a2, pivot1: piv };
   }
   return out;
@@ -152,16 +332,45 @@ function applyCoreState(weaponClone, sourceDoc, state, kind) {
   }
 }
 
+/** Pivot_Fire in SizeView-local space (after normalize). Includes nested Layer_1. */
+function readPivotFireLocal(root) {
+  if (!root) return null;
+  const nodes = root.querySelectorAll('[id]');
+  let fireEl = null;
+  for (let i = 0; i < nodes.length; i++) {
+    const id = String(nodes[i].getAttribute('id') || '').replace(/(_FL)+$/g, '');
+    if (/^Pivot_Fire$/i.test(id)) {
+      fireEl = nodes[i];
+      break;
+    }
+  }
+  if (!fireEl) return null;
+  const m = parseMatrixAttr(fireEl) || { e: 0, f: 0 };
+  let x = m.e || 0;
+  let y = m.f || 0;
+  const layer =
+    fireEl.querySelector('[id="Layer_1"]') ||
+    fireEl.querySelector('[id^="Layer_"]');
+  if (layer) {
+    const lm = parseMatrixAttr(layer) || { e: 0, f: 0 };
+    x += lm.e || 0;
+    y += lm.f || 0;
+  }
+  // Root already SizeView-normalized (translate −sv on clone).
+  const rootM = parseMatrixAttr(root) || { e: 0, f: 0 };
+  return { x: (rootM.e || 0) + x, y: (rootM.f || 0) + y };
+}
+
 function prepareClone(sourceDoc, groupId, variant) {
   const src = sourceDoc.getElementById(groupId);
   if (!src) return null;
   const clone = src.cloneNode(true);
   clone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
-  const measures = clone.querySelectorAll('[id]');
-  for (let i = 0; i < measures.length; i++) {
-    const id = measures[i].getAttribute('id') || '';
-    if (id.indexOf('SizeView') === 0) hideEl(measures[i]);
-  }
+  normalizeCloneToSizeViewOrigin(clone);
+  // Capture muzzle before stripping Pivot_Fire.
+  clone._firePivot = readPivotFireLocal(clone);
+  // Detach gimmick parts + strip SizeView/Pivot/Action/Sensor before bbox/raster.
+  stripReferenceMarkers(clone);
   if (variant === 'rpg-empty') hideId(clone, 'Bullet_Rpg_onGun');
   if (variant === 'pyro-body') {
     hideId(clone, 'Core_Red_1');
@@ -242,18 +451,17 @@ async function rasterLocal(defs, clone, box, pad) {
 }
 
 async function rasterGroup(sourceDoc, defs, groupId, variant) {
-  const src = sourceDoc.getElementById(groupId);
-  if (!src) return null;
-  const clone = src.cloneNode(true);
-  clone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
-  const host = mountHost(defs.cloneNode(true));
-  host.appendChild(clone);
-  const frame = measureBox(clone);
-  const sizeView = sizeViewBox(clone);
-  host.remove();
   const painted = prepareClone(sourceDoc, groupId, variant);
   if (!painted) return null;
-  return rasterLocal(defs, painted, unionBox(frame, sizeView));
+  const firePivot = painted._firePivot || null;
+  const host = mountHost(defs.cloneNode(true));
+  host.appendChild(painted);
+  // Markers already stripped — measure art bbox in SizeView-normalized space.
+  const frame = measureBox(painted);
+  host.remove();
+  const img = await rasterLocal(defs, painted, frame);
+  if (img && firePivot) img._firePivot = firePivot;
+  return img;
 }
 
 function isolateCores(clone, sourceDoc, state, kind) {
@@ -309,13 +517,10 @@ async function rasterProjectile(sourceDoc, defs, groupId) {
   if (!src) return null;
   const clone = src.cloneNode(true);
   clone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
+  normalizeCloneToSizeViewOrigin(clone);
+  stripReferenceMarkers(clone);
   const host = mountHost(defs.cloneNode(true));
   host.appendChild(clone);
-  const nodes = clone.querySelectorAll('[id]');
-  for (let i = 0; i < nodes.length; i++) {
-    const id = nodes[i].getAttribute('id') || '';
-    if (id.indexOf('SizeView') === 0) hideEl(nodes[i]);
-  }
   const box = measureBox(clone);
   host.remove();
   return rasterLocal(defs, clone, box);
@@ -342,13 +547,16 @@ export function preloadWeaponBtnArt(table) {
   _load = (async () => {
     let holdText = '';
     let unitText = '';
+    let iconText = '';
     try {
-      const [holdRes, unitRes] = await Promise.all([
-        fetch(HOLD_SVG_URL),
-        fetch(UNIT_SVG_URL),
+      const [holdRes, unitRes, iconRes] = await Promise.all([
+        fetch(holdSvgUrl()),
+        fetch(unitSvgUrl()),
+        fetch(iconSvgUrl()),
       ]);
       if (holdRes.ok) holdText = await holdRes.text();
       if (unitRes.ok) unitText = await unitRes.text();
+      if (iconRes.ok) iconText = await iconRes.text();
     } catch (e) {
       return;
     }
@@ -363,6 +571,13 @@ export function preloadWeaponBtnArt(table) {
     if (doc.querySelector('parsererror')) return;
     const defs = doc.querySelector('defs');
     if (!defs) return;
+    let iconDoc = null;
+    let iconDefs = null;
+    if (iconText) {
+      iconDoc = new DOMParser().parseFromString(iconText, 'image/svg+xml');
+      if (iconDoc.querySelector('parsererror')) iconDoc = null;
+      else iconDefs = iconDoc.querySelector('defs') || defs;
+    }
     const ids = Object.keys(table);
     for (let i = 0; i < ids.length; i++) {
       const id = ids[i];
@@ -378,6 +593,10 @@ export function preloadWeaponBtnArt(table) {
         const key = id + ':' + variants[v];
         const img = await rasterGroup(doc, defs, spec.group, variants[v]);
         _images.set(key, img);
+        // Also index by art group so Editor artId / fire-pivot lookup hits.
+        if (spec.group && spec.group !== id) {
+          _images.set(spec.group + ':' + variants[v], img);
+        }
         if (img && img._layout) frame = img._layout;
       }
       if (spec.core && frame) {
@@ -395,8 +614,11 @@ export function preloadWeaponBtnArt(table) {
         }
       }
       if (spec.icon) {
-        const icon = await rasterIcon(doc, defs, spec.icon);
+        const iconSrc = iconDoc || doc;
+        const iconDefNode = iconDefs || defs;
+        const icon = await rasterIcon(iconSrc, iconDefNode, spec.icon);
         _images.set('icon:' + id, icon);
+        _images.set('icon:' + spec.icon, icon);
       }
     }
     // All closed Bullet_* arts — weapons pick via bulletArtId, not hardcode.
@@ -419,6 +641,26 @@ export function getWeaponBtnLayout(weaponId, variant) {
   return (img && img._layout) || null;
 }
 
+/**
+ * SizeView-local Pivot_Fire for muzzle (unit + turret). Null until raster ready.
+ * @returns {{x:number,y:number}|null}
+ */
+export function getWeaponFirePivot(weaponId) {
+  if (!weaponId) return null;
+  const keys = ['base', 'rpg-loaded', 'rpg-empty', 'pyro-body'];
+  const id = artKey(weaponId);
+  for (let i = 0; i < keys.length; i++) {
+    const img = _images.get(id + ':' + keys[i]);
+    if (img && img._firePivot) return img._firePivot;
+  }
+  // Editor artId may be the SVG group name itself.
+  for (let i = 0; i < keys.length; i++) {
+    const img = _images.get(String(weaponId) + ':' + keys[i]);
+    if (img && img._firePivot) return img._firePivot;
+  }
+  return null;
+}
+
 export function getWeaponCoreImage(weaponId, state) {
   return _images.get(artKey(weaponId) + ':core:' + state) || null;
 }
@@ -428,18 +670,26 @@ export function getProjectileArt(artId) {
 }
 
 /** Raster of a mapped Icon_* group, or null until preload finishes. */
-export function getWeaponIconImage(weaponOrItemId) {
-  return _images.get('icon:' + artKey(weaponOrItemId)) || null;
+export function getWeaponIconImage(weaponOrItemId, iconId) {
+  if (iconId) {
+    const byIcon = _images.get('icon:' + iconId);
+    if (byIcon) return byIcon;
+  }
+  return (
+    _images.get('icon:' + artKey(weaponOrItemId)) ||
+    (weaponOrItemId ? _images.get('icon:' + weaponOrItemId) : null) ||
+    null
+  );
 }
 
-/** Data URL for a mapped Icon_* group, or null. */
-export function getWeaponIconHref(weaponOrItemId) {
-  const img = getWeaponIconImage(weaponOrItemId);
+/** Data URL for a mapped Icon_* group, or null. Optional iconId overrides weapon map. */
+export function getWeaponIconHref(weaponOrItemId, iconId) {
+  const img = getWeaponIconImage(weaponOrItemId, iconId);
   return img && img.src ? img.src : null;
 }
 
 /** Authored icon box in SVG units. Null until the icon has rastered. */
-export function getWeaponIconLayout(weaponOrItemId) {
-  const img = _images.get('icon:' + artKey(weaponOrItemId));
+export function getWeaponIconLayout(weaponOrItemId, iconId) {
+  const img = getWeaponIconImage(weaponOrItemId, iconId);
   return (img && img._layout) || null;
 }

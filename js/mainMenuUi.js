@@ -18,8 +18,12 @@ import {
   initUnitVisualFromSvgText,
   isUnitVisualReady,
 } from './view/unitVisual.js';
+import { createMenuShell } from './ui/shell/menuShell.js';
 
 export { BTN_SVG_URL, MAIN_MENU_SVG_URL, ROSTER_SLOTS } from './ui/menu/constants.js';
+
+/** Step-1 UX: DOM shell mock. Set true only to revive CreateJS MainMenu. */
+const USE_CREATEJS_MENU = false;
 
 const ROOM_STORAGE_KEY = 'theddos_active_rooms';
 
@@ -925,12 +929,59 @@ export function createMainMenuUi(opts) {
     }
   }
 
+  /** @type {ReturnType<typeof createMenuShell>|null} */
+  let menuShell = null;
+
+  async function mountDomShell() {
+    if (!mount) throw new Error('mainMenuUi: missing mount');
+    menuShell = createMenuShell({
+      mount,
+      onPlay: () => {
+        const room = menuShell.getSelectedRoom();
+        if (room) {
+          state.selectedRoom = room;
+          if (room.worldPick) state.worldPick = room.worldPick;
+          else if (room.type === 'RESOURCE' || room.gameMode === 'WORLD_TYPE') {
+            state.worldPick = 'resource';
+          } else {
+            state.worldPick = 'flat';
+          }
+        }
+        if (typeof opts.onPlay === 'function') opts.onPlay();
+      },
+      onEditor: () => {
+        if (typeof opts.onLink === 'function') opts.onLink();
+        else window.location.href = 'editor.html';
+      },
+      onNameChange: (name) => {
+        state.playerName = name;
+        if (opts.nameInput) opts.nameInput.value = name;
+        if (opts.onNameChange) opts.onNameChange(name);
+      },
+      onAudioToggle: (muted) => {
+        state.audioMuted = muted;
+        if (opts.onAudioToggle) opts.onAudioToggle(muted);
+      },
+    });
+    menuShell.mount();
+    if (opts.nameInput && opts.nameInput.value) {
+      menuShell.setPlayerName(opts.nameInput.value);
+    }
+    state.svgRoot = null;
+    state.ready = true;
+  }
+
   async function mountSvg() {
     if (!mount) throw new Error('mainMenuUi: missing mount');
 
+    if (!USE_CREATEJS_MENU) {
+      await mountDomShell();
+      return;
+    }
+
     // Wait until createjs and AdobeAn composition are loaded
     let attempts = 0;
-    while ((!window.createjs || !window.AdobeAn || !window.AdobeAn.getComposition) && attempts < 50) {
+    while ((!window.createjs || !window.AdobeAn || typeof window.AdobeAn.getComposition !== 'function') && attempts < 100) {
       await new Promise(r => setTimeout(r, 50));
       attempts++;
     }
@@ -948,12 +999,18 @@ export function createMainMenuUi(opts) {
     const anim_container = document.getElementById("animation_container");
     const dom_overlay_container = document.getElementById("dom_overlay_container");
 
-    const comp = window.AdobeAn.getComposition("7E65D3D82A70B04BBA1E8CA78976B597");
-    if (!comp) {
-      console.warn("Design MainMenu composition not found on first check");
+    const comp = window.AdobeAn && typeof window.AdobeAn.getComposition === 'function'
+      ? window.AdobeAn.getComposition("7E65D3D82A70B04BBA1E8CA78976B597")
+      : null;
+    if (!comp || typeof comp.getLibrary !== 'function') {
+      console.warn("Design MainMenu composition not found or unready");
       return;
     }
     const lib = comp.getLibrary();
+    if (!lib || typeof lib.MainMenu !== 'function' || typeof lib.Stage !== 'function') {
+      console.warn("MainMenu library or Stage constructor missing");
+      return;
+    }
     const exportRoot = new lib.MainMenu();
     const stage = new lib.Stage(canvas);
     stage.enableMouseOver();
@@ -1089,6 +1146,10 @@ export function createMainMenuUi(opts) {
       }
     },
     gameModeFromPick() {
+      if (menuShell) {
+        const mode = menuShell.gameModeFromPick();
+        if (mode) return mode;
+      }
       if (state.selectedRoom && state.selectedRoom.gameMode) {
         return String(state.selectedRoom.gameMode);
       }
@@ -1101,33 +1162,46 @@ export function createMainMenuUi(opts) {
       return "FLAT_SURVIVAL";
     },
     getSelectedRoom() {
+      if (menuShell) {
+        const room = menuShell.getSelectedRoom();
+        if (room) return room;
+      }
       if (state.selectedRoom) return state.selectedRoom;
       if (window.UIPreview && window.UIPreview.selected) return window.UIPreview.selected;
       return null;
     },
     getPlayerName() {
+      if (menuShell) return menuShell.getPlayerName();
       return (window.UIInput && window.UIInput.value) || state.playerName || 'Player';
     },
     getPlaySession() {
       return 'alone';
     },
     getWorldPick() {
+      if (menuShell) {
+        const pick = menuShell.getWorldPick();
+        if (pick) return pick;
+      }
       if (state.selectedRoom && state.selectedRoom.worldPick) {
         return state.selectedRoom.worldPick;
       }
       return state.worldPick;
     },
     getSkinId() {
+      if (menuShell) return clampPlayableMenuSkinId(menuShell.getSkinId());
       return clampPlayableMenuSkinId(state.skinId);
     },
     getJoinText() {
+      if (menuShell) return menuShell.getJoinText();
       return state.joinText;
     },
     setRoomCode(code) {
       state.roomCode = String(code || '');
+      if (menuShell) menuShell.setRoomCode(code);
     },
     setPlayerName(name) {
       state.playerName = String(name || 'Player').slice(0, 24);
+      if (menuShell) menuShell.setPlayerName(state.playerName);
       if (window.UIInput && window.UIInput.set) window.UIInput.set(state.playerName);
       if (opts.nameInput) opts.nameInput.value = state.playerName;
     },

@@ -180,9 +180,17 @@ export function applyEffectiveArchetypeToUnit(unit, effective, opts = {}) {
   }
 
   // Live-time weapon swap (boss phase) — only when weaponId changes.
+  // Editor-map / explicit unarmed: never invent defaultWeapon onto null weaponId.
   const nextWeapon =
     effective.defaultWeapon != null ? effective.defaultWeapon : unit.weaponId;
-  if (opts.syncWeapon !== false && nextWeapon !== unit.weaponId) {
+  const editorUnarmed =
+    (unit.fromEditorMap === true || opts.preserveUnarmed === true) &&
+    unit.weaponId == null;
+  if (
+    opts.syncWeapon !== false &&
+    nextWeapon !== unit.weaponId &&
+    !(editorUnarmed && nextWeapon)
+  ) {
     unit.weaponId = nextWeapon;
     if (nextWeapon) {
       Object.assign(unit, createAmmoState(nextWeapon));
