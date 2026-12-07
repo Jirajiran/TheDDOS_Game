@@ -12,6 +12,7 @@ import {
   getPreferredStandoffPx,
   getWeaponMaxRangePx,
 } from '../../config.js';
+import { resolvePriorityScore } from '../../sim/unit.js';
 import { getAiFireDecisionRangePx } from '../../view/dayCycle.js';
 
 export function runEngage(ctx) {
@@ -59,6 +60,12 @@ export function runEngage(ctx) {
   const prefKey = flags.preferredRange || 'MEDIUM';
   let pref = getPreferredStandoffPx(weapon, prefKey, aiFireRange);
   if (pref <= 0) pref = Math.max(80, (aiFireRange || weaponRange) * 0.75);
+  // priorityEnum / priorityScore: higher-value targets → slightly tighter standoff.
+  const targetPri = resolvePriorityScore(
+    combatTarget.unit || combatTarget.block || combatTarget
+  );
+  if (targetPri >= 7) pref *= 0.9;
+  else if (targetPri <= 3) pref *= 1.08;
 
   const needsReload =
     !!weapon && !weapon.infiniteAmmo && unit.ammoInMag <= 0 && unit.mags > 0;

@@ -119,10 +119,44 @@ function isPlacedVehicle(doc, inst) {
   return isVehicleTemplateId(inst.templateId) || isVehicleItem(doc, inst.templateId);
 }
 
+/** Merge per-instance overrides (B5) onto spawn fields. Empty = inherit. */
+function readPlacedOverrides(inst) {
+  const ov = inst && inst.overrides && typeof inst.overrides === 'object' ? inst.overrides : null;
+  const team =
+    ov && ov.team != null
+      ? ov.team | 0
+      : inst && inst.team != null
+        ? inst.team | 0
+        : null;
+  let faceRad =
+    inst && inst.facingRad != null && Number.isFinite(Number(inst.facingRad))
+      ? Number(inst.facingRad)
+      : undefined;
+  if (ov && ov.facingDeg != null && Number.isFinite(Number(ov.facingDeg))) {
+    faceRad = (Number(ov.facingDeg) * Math.PI) / 180;
+  }
+  const hpOverride =
+    ov && ov.hpOverride != null && Number.isFinite(Number(ov.hpOverride))
+      ? Math.max(1, Number(ov.hpOverride))
+      : null;
+  return {
+    ov,
+    team,
+    faceRad,
+    hpOverride,
+    initialSkin: ov && ov.initialSkin ? String(ov.initialSkin) : '',
+    startOpen: !!(ov && ov.startOpen),
+    startingLoadout:
+      ov && Array.isArray(ov.startingLoadout) ? ov.startingLoadout : null,
+    drops: ov && Array.isArray(ov.drops) ? ov.drops : null,
+  };
+}
+
 /** Empty vehicle on map; optional startUnitDriven uses placed team for driver. */
 function spawnPlacedVehicleFromInst(match, doc, inst) {
   const tpl =
     (doc && doc.items && doc.items[inst.templateId]) || Object.create(null);
+  const placed = readPlacedOverrides(inst);
   const maxHp =
     inst.maxHp != null
       ? inst.maxHp
@@ -132,16 +166,36 @@ function spawnPlacedVehicleFromInst(match, doc, inst) {
   // Editor place = footprint top-left; entity sits on SizeView center.
   const placeX = inst.x || 0;
   const placeY = inst.y || 0;
+  const faceRad = placed.faceRad;
+  const faceDeg = faceRad != null ? (faceRad * 180) / Math.PI : 0;
+  const rawMounts = Array.isArray(tpl.weaponMounts)
+    ? tpl.weaponMounts
+    : Array.isArray(inst.weaponMounts)
+      ? inst.weaponMounts
+      : undefined;
+  const weaponMounts =
+    rawMounts && faceDeg
+      ? rawMounts.map((m) =>
+          Object.assign({}, m, {
+            baseAimDeg: (m && m.baseAimDeg != null ? Number(m.baseAimDeg) : 0) + faceDeg,
+          })
+        )
+      : rawMounts;
   const vehicle = spawnVehicle(match, {
     artId: normalizeVehicleArtId(tpl.artId || inst.templateId),
     templateId: inst.templateId,
     x: placeX + L3_SIZE * 0.5,
     y: placeY + L3_SIZE * 0.5,
-    facingRad: inst.facingRad != null ? inst.facingRad : undefined,
+    facingRad: faceRad,
     state: VehicleState.Empty,
-    team: null,
+    team: placed.team,
     driverUnitId: null,
-    hp: inst.currentHp != null ? inst.currentHp : maxHp,
+    hp:
+      placed.hpOverride != null
+        ? placed.hpOverride
+        : inst.currentHp != null
+          ? inst.currentHp
+          : maxHp,
     maxHp: maxHp,
     speed: tpl.speed,
     speedMax: tpl.speedMax != null ? tpl.speedMax : tpl.speed,
@@ -155,11 +209,7 @@ function spawnPlacedVehicleFromInst(match, doc, inst) {
     armorType: tpl.armorType,
     resistPercent: tpl.resistPercent,
     weaponId: tpl.weaponId || inst.weaponId,
-    weaponMounts: Array.isArray(tpl.weaponMounts)
-      ? tpl.weaponMounts
-      : Array.isArray(inst.weaponMounts)
-        ? inst.weaponMounts
-        : undefined,
+    weaponMounts,
     fireSyncMode: tpl.fireSyncMode || inst.fireSyncMode,
     infiniteAmmo:
       tpl.infiniteAmmo != null ? tpl.infiniteAmmo : inst.infiniteAmmo,
@@ -172,8 +222,11 @@ function spawnPlacedVehicleFromInst(match, doc, inst) {
   const startDriver = (inst.startUnitDriven || tpl.startUnitDriven || '').trim();
   if (vehicle && startDriver) {
     vehicle._startUnitDriven = startDriver;
-    vehicle._startDriverTeam = inst.team != null ? inst.team | 0 : null;
+    vehicle._startDriverTeam =
+      placed.team != null ? placed.team : inst.team != null ? inst.team | 0 : null;
   }
+  if (vehicle && placed.initialSkin) vehicle.skinGroupId = placed.initialSkin;
+  if (vehicle && placed.startOpen) vehicle.startOpen = true;
   return vehicle;
 }
 
@@ -445,17 +498,24 @@ export function materializePlacedObjects(match, doc) {
       continue;
     }
     const packTeams = GAME_PACK && GAME_PACK.teams;
+    const placedOv = readPlacedOverrides(inst);
     const team =
-      inst.team != null
-        ? inst.team | 0
+      placedOv.team != null
+        ? placedOv.team
         : blockDef.team != null
           ? blockDef.team
           : playerTeamId(match, packTeams) || firstTeamId(doc, packTeams);
+    // Gen/Factory → Skills already migrated on doc.items via migrateLegacyGenFactoryToSkills.
     const block = createPlacedBlock(match, itemId, gx, gy, blockDef, { team });
-    if (inst.currentHp != null) {
+    if (placedOv.hpOverride != null) {
+      block.hp = Math.max(1, placedOv.hpOverride | 0);
+    } else if (inst.currentHp != null) {
       block.hp = Math.max(1, inst.currentHp | 0);
       if (inst.maxHp != null) block.maxHp = Math.max(block.hp, inst.maxHp | 0);
     }
+    if (placedOv.faceRad != null) block.facingRad = placedOv.faceRad;
+    if (placedOv.startOpen) block.startOpen = true;
+    if (placedOv.initialSkin) block.skinGroupId = placedOv.initialSkin;
     registerBlock(match, block);
 
     if (block.isDefeatCondition) {
@@ -505,15 +565,16 @@ export function materializePlacedUnits(match, doc) {
       spawnPlacedVehicleFromInst(match, doc, inst);
       continue;
     }
+    const placed = readPlacedOverrides(inst);
     match.editorPlacedUnits.push({
       templateId: inst.templateId,
       x: inst.x || 0,
       y: inst.y || 0,
       team:
-        inst.team != null
-          ? inst.team | 0
+        placed.team != null
+          ? placed.team
           : enemyTeamId(match, GAME_PACK && GAME_PACK.teams),
-      currentHp: inst.currentHp,
+      currentHp: placed.hpOverride != null ? placed.hpOverride : inst.currentHp,
       maxHp: inst.maxHp,
     });
 
@@ -525,14 +586,16 @@ export function materializePlacedUnits(match, doc) {
 
     const packTeams = GAME_PACK && GAME_PACK.teams;
     const team =
-      inst.team != null
-        ? inst.team | 0
+      placed.team != null
+        ? placed.team
         : enemyTeamId(match, packTeams);
     // Player seat is only the human-controlled unit — map bots stay AI on any team.
     const docSheet = findDocUnitRow(doc, inst.templateId);
     const sheet = docSheet || archetype;
+    const loadoutSrc =
+      placed.startingLoadout || editorSheetLoadout(docSheet, archetype);
     const orders = readLoadoutOrders(
-      editorSheetLoadout(docSheet, archetype),
+      loadoutSrc,
       (sheet && sheet.currentSlot) != null
         ? sheet.currentSlot
         : archetype && archetype.currentSlot
@@ -554,7 +617,7 @@ export function materializePlacedUnits(match, doc) {
       role: u.role,
     });
     u.pierceCost = 1;
-    u.skinGroupId = skinGroupIdFromSheet(sheet);
+    u.skinGroupId = placed.initialSkin || skinGroupIdFromSheet(sheet);
     u.visualAction = UNIT_VISUAL_ACTIONS.idle;
     u.visualActionPrev = UNIT_VISUAL_ACTIONS.idle;
     u.visualActionT = 0;
@@ -566,9 +629,11 @@ export function materializePlacedUnits(match, doc) {
       (archetype && (archetype.sizeScale || (archetype.isBoss ? 1.5 : 1))) || 1;
     u.maxHp = Math.max(1, maxHp);
     u.hp =
-      inst.currentHp != null
-        ? Math.max(1, Math.min(u.maxHp, inst.currentHp | 0))
-        : u.maxHp;
+      placed.hpOverride != null
+        ? Math.max(1, Math.min(u.maxHp, placed.hpOverride | 0))
+        : inst.currentHp != null
+          ? Math.max(1, Math.min(u.maxHp, inst.currentHp | 0))
+          : u.maxHp;
     u.speed = pack.enemySpeed * (u.isBoss ? 0.85 : 1);
     u.radius = Math.round(pack.enemyRadius * (u.sizeScale || 1));
     u.armorType = (archetype && archetype.armorType) || pack.enemyArmorType;
@@ -586,10 +651,13 @@ export function materializePlacedUnits(match, doc) {
     u.y = (inst.y || 0) + L3_SIZE * 0.5;
     u.vx = 0;
     u.vy = 0;
-    u.facingRad = 0;
-    u.aimRad = 0;
-    u.targetAimRad = 0;
-    u.targetFacingRad = 0;
+    {
+      const face = placed.faceRad != null ? placed.faceRad : 0;
+      u.facingRad = face;
+      u.aimRad = face;
+      u.targetAimRad = face;
+      u.targetFacingRad = face;
+    }
     u.fireCooldown = 0;
     u.aiStage = 'approach';
     u.groupId = -1;
@@ -613,6 +681,69 @@ export function materializePlacedUnits(match, doc) {
     const playerTeam = playerTeamId(match, GAME_PACK && GAME_PACK.teams);
     if (team !== playerTeam) {
       match.enemiesAlive = (match.enemiesAlive || 0) + 1;
+    }
+  }
+}
+
+/**
+ * One-shot: legacy isGen/generatorList / isFactory → Skill entries + skills[].
+ * Keeps flags for UI compat; runtime prefers skill Generate/Produce ticks.
+ */
+function migrateLegacyGenFactoryToSkills(doc) {
+  if (!doc || !doc.items) return;
+  if (!doc.skills || typeof doc.skills !== 'object') doc.skills = {};
+  const keys = Object.keys(doc.items);
+  for (let i = 0; i < keys.length; i++) {
+    const rec = doc.items[keys[i]];
+    if (!rec || rec.pending) continue;
+    if (!Array.isArray(rec.skills)) {
+      rec.skills = rec.skillId ? [rec.skillId] : [];
+    }
+    if (rec.isGen || (Array.isArray(rec.generatorList) && rec.generatorList.length)) {
+      const sid = 'GEN_' + (rec.id || keys[i]);
+      if (!doc.skills[sid]) {
+        const first =
+          Array.isArray(rec.generatorList) && rec.generatorList[0]
+            ? rec.generatorList[0]
+            : rec.genRate || {};
+        doc.skills[sid] = {
+          id: sid,
+          label: (rec.label || rec.id || 'Gen') + ' Generate',
+          effectType: 'Generate',
+          activationMode: 'Passive',
+          defaultEnabled: true,
+          effect: {
+            type: 'GENERATE_RESOURCE',
+            itemId: first.itemId || '',
+            amount: first.amount != null ? first.amount : 1,
+            intervalSec: first.intervalSec != null ? first.intervalSec : 30,
+          },
+          cooldownSec: first.intervalSec != null ? first.intervalSec : 30,
+          power: first.amount != null ? first.amount : 1,
+        };
+      }
+      if (rec.skills.indexOf(sid) < 0) rec.skills.push(sid);
+    }
+    if (rec.isFactory) {
+      const sid = 'PROD_' + (rec.id || keys[i]);
+      if (!doc.skills[sid]) {
+        doc.skills[sid] = {
+          id: sid,
+          label: (rec.label || rec.id || 'Factory') + ' Produce',
+          effectType: 'Produce',
+          activationMode: 'Passive',
+          defaultEnabled: true,
+          effect: {
+            type: 'PRODUCE_UNIT',
+            unitId: '',
+            amount: 1,
+            intervalSec: 45,
+          },
+          cooldownSec: 45,
+          power: 1,
+        };
+      }
+      if (rec.skills.indexOf(sid) < 0) rec.skills.push(sid);
     }
   }
 }
@@ -650,6 +781,7 @@ export function applyEditorMapDoc(match, doc) {
 
   // Host loadout Helmet/Vest/Shield live on doc.items — pack registry alone misses them.
   if (ready.items && typeof ready.items === 'object') {
+    migrateLegacyGenFactoryToSkills(ready);
     installPlayItemOverlay(ready.items);
   } else {
     clearPlayItemOverlay();

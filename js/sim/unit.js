@@ -183,12 +183,11 @@ export function resetPlayerStats(u, pack, match) {
     u.armorType =
       sheet.armorType ||
       (playerBody ? bal.playerArmorType : bal.enemyArmorType);
-    {
-      let pri =
-        sheet.priorityScore != null ? Number(sheet.priorityScore) : 5;
-      if (!isFinite(pri)) pri = 5;
-      u.priorityScore = Math.max(1, Math.min(10, Math.round(pri)));
-    }
+    u.priorityScore = resolvePriorityScore(sheet);
+    u.priorityEnum =
+      typeof sheet.priorityEnum === 'string' && sheet.priorityEnum
+        ? sheet.priorityEnum
+        : u.priorityEnum || '';
     u.archetypeId =
       hostId || (sheet.id ? String(sheet.id) : null) || u.archetypeId;
     // Skills from Host/unit sheet only — no hard FIST/SELF_HEAL invent.
@@ -775,6 +774,47 @@ function nextOpenEdgeGoal(match, unit) {
   };
 }
 
+/**
+ * Phase 3 — priorityEnum: map symbolic names to numeric scores (1-10).
+ * Data may carry either priorityScore (number) or priorityEnum (string).
+ */
+export const PriorityEnum = Object.freeze({
+  NONE:     1,
+  RESOURCE: 2,
+  WORKER:   3,
+  OUTPOST:  4,
+  TURRET:   5,
+  COMBAT:   6,
+  VEHICLE:  7,
+  HQ:       8,
+});
+
+/** Resolve numeric priority from score or enum string. */
+export function resolvePriorityScore(record) {
+  if (!record) return 5;
+  if (typeof record.priorityScore === 'number' && isFinite(record.priorityScore)) {
+    return Math.max(1, Math.min(10, Math.round(record.priorityScore)));
+  }
+  if (typeof record.priorityEnum === 'string' && record.priorityEnum) {
+    const key = record.priorityEnum.toUpperCase();
+    if (PriorityEnum[key] != null) return PriorityEnum[key];
+  }
+  return 5;
+}
+
+/**
+ * Soft-match a targetPriorityList entry to PriorityEnum label.
+ * Example: "TURRET" ↔ PriorityEnum.TURRET (5).
+ */
+export function targetPriorityListMatchesEnum(list, enumKey) {
+  if (!list || !list.length || !enumKey) return false;
+  const upper = String(enumKey).toUpperCase();
+  for (let i = 0; i < list.length; i++) {
+    if (String(list[i]).toUpperCase() === upper) return true;
+  }
+  return false;
+}
+
 /** Score candidate: higher = better. Invalid / too far → negative. */
 
 export function scoreCombatCandidate(kind, dist, sensePx, isPathBlocker, aggroChase, priorityScore) {
@@ -799,9 +839,40 @@ export function scoreCombatCandidate(kind, dist, sensePx, isPathBlocker, aggroCh
  * Maps combat kind (+ block flags) → TargetKind labels from NextPlan.
  */
 
+/** Map priorityEnum / candidate → WC3-like class label. */
+function priorityEnumOfCandidate(candidate) {
+  if (!candidate) return 'NONE';
+  if (candidate.priorityEnum) return String(candidate.priorityEnum).toUpperCase();
+  const block = candidate.block;
+  if (candidate.kind === 'base' || (block && block.isDefeatCondition)) return 'HQ';
+  if (block && (block.isFactory || block.isGen)) return 'OUTPOST';
+  if (block && (block.isTurret || candidate.targetKind === TargetKind.BLOCK_TURRET)) {
+    return 'TURRET';
+  }
+  if (candidate.kind === 'vehicle' || (block && block.isVehicle)) return 'VEHICLE';
+  if (candidate.kind === 'unit') {
+    const role = candidate.unit && candidate.unit.role;
+    if (role === 'player') return 'COMBAT';
+    return 'COMBAT';
+  }
+  return 'NONE';
+}
+
 export function targetPriorityBias(unit, candidate) {
+  let bonus = 0;
+  // Enum match against unit.targetPriorityList and unit.priorityEnum preferences.
+  const enumLabel = priorityEnumOfCandidate(candidate);
   const list = unit && unit.targetPriorityList;
-  if (!list || !list.length || !candidate) return 0;
+  if (list && list.length) {
+    const enumIdx = list.indexOf(enumLabel);
+    if (enumIdx >= 0) bonus += (list.length - enumIdx) * 20;
+    else if (list.indexOf(enumLabel.replace(/^BLOCK_/, '')) >= 0) bonus += 15;
+  }
+  if (unit && unit.priorityEnum && enumLabel === String(unit.priorityEnum).toUpperCase()) {
+    bonus += 25;
+  }
+
+  if (!list || !list.length || !candidate) return bonus;
   let label = null;
   if (candidate.kind === 'unit') {
     // Hostile unit — Enum TargetKind; PLAYER is one hostile kind, not the only lock.
@@ -827,22 +898,30 @@ export function targetPriorityBias(unit, candidate) {
       label = 'BLOCK_OTHER';
     }
   }
-  if (!label) return 0;
-  const idx = list.indexOf(label);
+  if (!label) return bonus;
+  let idx = list.indexOf(label);
+  // Phase 3 — soft-match enum aliases: TURRET↔BLOCK_TURRET, HQ↔BLOCK_BASE, etc.
   if (idx < 0) {
-    // Not in list → soft demote (sniper won't prefer turrets).
-    return -80;
+    const _ALIASES = {
+      BLOCK_TURRET: 'TURRET',
+      BLOCK_BASE: 'HQ',
+      BLOCK_OTHER: 'OUTPOST',
+      ENEMY_UNIT: 'COMBAT',
+      PLAYER: 'COMBAT',
+    };
+    const alias = _ALIASES[label];
+    if (alias) idx = list.indexOf(alias);
   }
-  return (list.length - idx) * 35;
+  if (idx < 0) {
+    return bonus - 80;
+  }
+  return bonus + (list.length - idx) * 35;
 }
 
 /** Dogpile: Score = priorityScore / (distance + currentAttackers * K). */
 
 export function scoreTurretPriority(block, dist, attackers) {
-  const pri =
-    typeof block.priorityScore === 'number' && isFinite(block.priorityScore)
-      ? Math.max(1, Math.min(10, block.priorityScore))
-      : 5;
+  const pri = resolvePriorityScore(block);
   return pri / (dist + attackers * TURRET_DOGPILE_K + 1);
 }
 

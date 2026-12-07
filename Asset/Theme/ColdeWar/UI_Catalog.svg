@@ -1,0 +1,183 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!--
+  UI_Catalog.svg — Illustrator-ready UI chrome + Theme swatches (TheDDOS).
+  Export rule: Object IDs = Layer Names. Do not rename Theme_* / UI_Btn_* / UI_Icon_* ids.
+  After designer hand-edit, AI must not overwrite this file (Blueprint Phase 4.3).
+-->
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" version="1.1"
+  width="960px" height="640px" viewBox="0 0 960 640" preserveAspectRatio="xMinYMin meet">
+  <defs/>
+  <g id="UI_Catalog"/>
+  <g id="Layer_1">
+
+    <!-- ===== Vector icons (UI_Icon_* + SizeView plate) ===== -->
+    <g id="UI_Icon_Select" transform="translate(40,40)">
+      <g id="SizeView">
+        <rect x="-16" y="-16" width="32" height="32" fill="none" stroke="none"/>
+      </g>
+      <path fill="#e6e1d6" stroke="none" d="M-10,-10 L10,0 -4,2 -2,12 Z"/>
+    </g>
+
+    <g id="UI_Icon_Block" transform="translate(100,40)">
+      <g id="SizeView">
+        <rect x="-16" y="-16" width="32" height="32" fill="none" stroke="none"/>
+      </g>
+      <rect x="-10" y="-10" width="20" height="20" fill="#c9d1d9" stroke="#2a2010" stroke-width="1.5"/>
+      <path fill="none" stroke="#2a2010" stroke-width="1" d="M-10,-2 H10 M-2,-10 V10"/>
+    </g>
+
+    <g id="UI_Icon_Unit" transform="translate(160,40)">
+      <g id="SizeView">
+        <rect x="-16" y="-16" width="32" height="32" fill="none" stroke="none"/>
+      </g>
+      <circle cx="0" cy="-6" r="5" fill="#e6e1d6"/>
+      <path fill="#e6e1d6" d="M-7,2 L7,2 5,14 -5,14 Z"/>
+    </g>
+
+    <g id="UI_Icon_Vehicle" transform="translate(220,40)">
+      <g id="SizeView">
+        <rect x="-16" y="-16" width="32" height="32" fill="none" stroke="none"/>
+      </g>
+      <rect x="-12" y="-4" width="24" height="10" rx="2" fill="#8a9bb0" stroke="#1c2128" stroke-width="1"/>
+      <circle cx="-6" cy="8" r="3.5" fill="#1c2128"/>
+      <circle cx="6" cy="8" r="3.5" fill="#1c2128"/>
+    </g>
+
+    <g id="UI_Icon_Area" transform="translate(280,40)">
+      <g id="SizeView">
+        <rect x="-16" y="-16" width="32" height="32" fill="none" stroke="none"/>
+      </g>
+      <rect x="-11" y="-11" width="22" height="22" fill="none" stroke="#2f6fed" stroke-width="2" stroke-dasharray="3 2"/>
+    </g>
+
+    <g id="UI_Icon_Save" transform="translate(340,40)">
+      <g id="SizeView">
+        <rect x="-16" y="-16" width="32" height="32" fill="none" stroke="none"/>
+      </g>
+      <path fill="#c9d1d9" stroke="#1c2128" stroke-width="1" d="M-10,-10 H6 L10,-6 V10 H-10 Z"/>
+      <rect x="-6" y="-10" width="10" height="6" fill="#71829b"/>
+      <rect x="-6" y="0" width="12" height="8" fill="#e6e1d6"/>
+    </g>
+
+    <g id="UI_Icon_Play" transform="translate(400,40)">
+      <g id="SizeView">
+        <rect x="-16" y="-16" width="32" height="32" fill="none" stroke="none"/>
+      </g>
+      <path fill="#2a9a4a" d="M-6,-10 L10,0 -6,10 Z"/>
+    </g>
+
+    <!-- ===== Figma-style button variants ===== -->
+    <!-- Primary -->
+    <g id="UI_Btn_Primary__Normal" transform="translate(40,120)">
+      <rect x="0" y="0" width="120" height="32" rx="3" fill="#1c2128" stroke="#303844" stroke-width="1"/>
+      <text x="60" y="21" text-anchor="middle" fill="#e6e1d6" font-size="12" font-family="sans-serif">Primary</text>
+    </g>
+    <g id="UI_Btn_Primary__Hover" transform="translate(180,120)">
+      <rect x="0" y="0" width="120" height="32" rx="3" fill="#71829b" stroke="#71829b" stroke-width="1"/>
+      <text x="60" y="21" text-anchor="middle" fill="#ffffff" font-size="12" font-family="sans-serif">Primary</text>
+    </g>
+    <g id="UI_Btn_Primary__Press" transform="translate(320,120)">
+      <rect x="0" y="0" width="120" height="32" rx="3" fill="#233246" stroke="#233246" stroke-width="1"/>
+      <text x="60" y="21" text-anchor="middle" fill="#ffffff" font-size="12" font-family="sans-serif">Primary</text>
+    </g>
+    <g id="UI_Btn_Primary__Selected" transform="translate(460,120)">
+      <rect x="0" y="0" width="120" height="32" rx="3" fill="#2f6fed" stroke="#2f6fed" stroke-width="1"/>
+      <text x="60" y="21" text-anchor="middle" fill="#ffffff" font-size="12" font-family="sans-serif">Primary</text>
+    </g>
+    <g id="UI_Btn_Primary__Disabled" transform="translate(600,120)">
+      <rect x="0" y="0" width="120" height="32" rx="3" fill="#1c2128" stroke="#303844" stroke-width="1" fill-opacity="0.42"/>
+      <text x="60" y="21" text-anchor="middle" fill="#e6e1d6" fill-opacity="0.42" font-size="12" font-family="sans-serif">Primary</text>
+    </g>
+
+    <!-- Mode (WC3 tab) -->
+    <g id="UI_Btn_Mode__Normal" transform="translate(40,170)">
+      <rect x="0" y="0" width="100" height="28" rx="0" fill="#1c2128" stroke="#3a414c" stroke-width="1"/>
+      <text x="50" y="19" text-anchor="middle" fill="#b7c0cc" font-size="12" font-family="sans-serif">Mode</text>
+    </g>
+    <g id="UI_Btn_Mode__Hover" transform="translate(160,170)">
+      <rect x="0" y="0" width="100" height="28" rx="0" fill="#27303c" stroke="#3a414c" stroke-width="1"/>
+      <text x="50" y="19" text-anchor="middle" fill="#ffffff" font-size="12" font-family="sans-serif">Mode</text>
+    </g>
+    <g id="UI_Btn_Mode__Press" transform="translate(280,170)">
+      <rect x="0" y="0" width="100" height="28" rx="0" fill="#233246" stroke="#3a414c" stroke-width="1"/>
+      <text x="50" y="19" text-anchor="middle" fill="#ffffff" font-size="12" font-family="sans-serif">Mode</text>
+    </g>
+    <g id="UI_Btn_Mode__Selected" transform="translate(400,170)">
+      <rect x="0" y="0" width="100" height="28" rx="0" fill="#2f6fed" stroke="#2f6fed" stroke-width="1"/>
+      <text x="50" y="19" text-anchor="middle" fill="#ffffff" font-size="12" font-family="sans-serif">Mode</text>
+    </g>
+    <g id="UI_Btn_Mode__Disabled" transform="translate(520,170)">
+      <rect x="0" y="0" width="100" height="28" rx="0" fill="#1c2128" stroke="#3a414c" stroke-width="1" fill-opacity="0.42"/>
+      <text x="50" y="19" text-anchor="middle" fill="#b7c0cc" fill-opacity="0.42" font-size="12" font-family="sans-serif">Mode</text>
+    </g>
+
+    <!-- Test Play -->
+    <g id="UI_Btn_TestPlay__Normal" transform="translate(40,220)">
+      <rect x="0" y="0" width="120" height="32" rx="3" fill="#1f7a3a" stroke="#2a9a4a" stroke-width="1"/>
+      <text x="60" y="21" text-anchor="middle" fill="#ffffff" font-size="12" font-family="sans-serif">Test Play</text>
+    </g>
+    <g id="UI_Btn_TestPlay__Hover" transform="translate(180,220)">
+      <rect x="0" y="0" width="120" height="32" rx="3" fill="#24944a" stroke="#2a9a4a" stroke-width="1"/>
+      <text x="60" y="21" text-anchor="middle" fill="#ffffff" font-size="12" font-family="sans-serif">Test Play</text>
+    </g>
+    <g id="UI_Btn_TestPlay__Press" transform="translate(320,220)">
+      <rect x="0" y="0" width="120" height="32" rx="3" fill="#176330" stroke="#2a9a4a" stroke-width="1"/>
+      <text x="60" y="21" text-anchor="middle" fill="#ffffff" font-size="12" font-family="sans-serif">Test Play</text>
+    </g>
+    <g id="UI_Btn_TestPlay__Selected" transform="translate(460,220)">
+      <rect x="0" y="0" width="120" height="32" rx="3" fill="#1f7a3a" stroke="#e7e28b" stroke-width="2"/>
+      <text x="60" y="21" text-anchor="middle" fill="#ffffff" font-size="12" font-family="sans-serif">Test Play</text>
+    </g>
+    <g id="UI_Btn_TestPlay__Disabled" transform="translate(600,220)">
+      <rect x="0" y="0" width="120" height="32" rx="3" fill="#1f7a3a" stroke="#2a9a4a" stroke-width="1" fill-opacity="0.42"/>
+      <text x="60" y="21" text-anchor="middle" fill="#ffffff" fill-opacity="0.42" font-size="12" font-family="sans-serif">Test Play</text>
+    </g>
+
+    <!-- ===== Theme palette swatches (read by Theme Loader) ===== -->
+    <g id="Theme_Swatches" transform="translate(40,300)">
+      <text x="0" y="-12" fill="#b7c0cc" font-size="11" font-family="sans-serif">Theme swatches — edit fills in Illustrator; reload localhost to apply</text>
+
+      <g id="Theme_TopBar" transform="translate(0,0)">
+        <rect width="64" height="32" rx="2" fill="#14181e" stroke="#3a414c" stroke-width="1"/>
+      </g>
+      <g id="Theme_Panel" transform="translate(80,0)">
+        <rect width="64" height="32" rx="2" fill="#121418" stroke="#3a414c" stroke-width="1"/>
+      </g>
+      <g id="Theme_Tray" transform="translate(160,0)">
+        <rect width="64" height="32" rx="2" fill="#121418" stroke="#3a414c" stroke-width="1"/>
+      </g>
+
+      <g id="Theme_Btn__Normal" transform="translate(0,48)">
+        <rect width="64" height="32" rx="3" fill="#1c2128" stroke="#303844" stroke-width="1"/>
+      </g>
+      <g id="Theme_Btn__Hover" transform="translate(80,48)">
+        <rect width="64" height="32" rx="3" fill="#71829b" stroke="#71829b" stroke-width="1"/>
+      </g>
+      <g id="Theme_Btn__Press" transform="translate(160,48)">
+        <rect width="64" height="32" rx="3" fill="#233246" stroke="#233246" stroke-width="1"/>
+      </g>
+      <g id="Theme_Btn__Selected" transform="translate(240,48)">
+        <rect width="64" height="32" rx="3" fill="#2f6fed" stroke="#2f6fed" stroke-width="1"/>
+      </g>
+
+      <g id="Theme_Text_Primary" transform="translate(0,96)">
+        <rect width="64" height="32" rx="2" fill="#e6e1d6" stroke="none"/>
+      </g>
+      <g id="Theme_Text_Secondary" transform="translate(80,96)">
+        <rect width="64" height="32" rx="2" fill="#b7c0cc" stroke="none"/>
+      </g>
+      <g id="Theme_Accent" transform="translate(160,96)">
+        <rect width="64" height="32" rx="2" fill="#ff2f14" stroke="none"/>
+      </g>
+      <g id="Theme_Danger" transform="translate(240,96)">
+        <rect width="64" height="32" rx="2" fill="#e07a6a" stroke="none"/>
+      </g>
+      <g id="Theme_Success" transform="translate(320,96)">
+        <rect width="64" height="32" rx="2" fill="#1f7a3a" stroke="#2a9a4a" stroke-width="1"/>
+      </g>
+      <g id="Theme_Border" transform="translate(400,96)">
+        <rect width="64" height="32" rx="2" fill="#0b0d10" stroke="#3a414c" stroke-width="2"/>
+      </g>
+    </g>
+  </g>
+</svg>

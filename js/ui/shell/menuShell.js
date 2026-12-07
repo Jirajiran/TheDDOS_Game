@@ -5,6 +5,8 @@
  * Hash join → Mode Browser / host jump only when a room exists.
  */
 
+import { playUiClick, playUiSelect } from '../../audio/sfx.js';
+
 const LOG_UPDATES = [
   {
     date: '25/10/2026',
@@ -82,6 +84,7 @@ function el(tag, cls, text) {
 function bevelBtn(label, extraClass) {
   const b = el('button', 'shell-btn' + (extraClass ? ' ' + extraClass : ''), label);
   b.type = 'button';
+  b.addEventListener('click', () => playUiClick());
   return b;
 }
 
@@ -467,6 +470,7 @@ export function createMenuShell(opts) {
   });
 
   btnAlone.addEventListener('click', () => {
+    playUiSelect();
     fetch('data/folder1/alone_list.json')
       .then((res) => res.json())
       .then((list) => {

@@ -1,0 +1,73 @@
+---
+description: >-
+  TheDDOS Editor UI/UX governance — Vanilla stack lock, Asset SVG lock,
+  Tactical Red theme, reflow/hit-area rules, better-design workflow.
+  Read DESIGN.md before Editor CSS/HTML/JS UI work.
+alwaysApply: true
+---
+
+# TheDDOS Editor UI Governance
+
+Before any Editor UI / CSS / JS presentation work: read root **`DESIGN.md`**.
+Follow **better-design**: Inspect → Define → Build → Verify → Report.
+Use **ui-ux-pro-max** only for reflow, wrapping, zoom/clipping, and pre-delivery hit-area checks.
+
+Primary surfaces: `editor.html`, `css/editor.css`, `css/main.css`, `js/editor/**/*.js`.
+
+## Hard locks
+
+1. **Stack lock** — Vanilla HTML5 + Vanilla CSS + Vanilla JS + inline SVG only.  
+   Never introduce React, Vue, Svelte, Tailwind, Bootstrap, or other CSS/JS UI frameworks.
+2. **Asset lock** — Never edit, rename, or restructure any `.svg` under `Asset/`.  
+   Pivots, plates (`Icon_Red_*`), tint, and preview fixes happen in JS/CSS only.
+3. **Theme lock** — Tactical Red + Obsidian + Classic Sharp Bevel:
+   - Accent: `#FF2F14` / `var(--ui-accent)` — active tabs, modal headers, selection borders
+   - Surfaces: `#0a0d10` (`--ui-bg-base`), `#121519` (`--ui-bg-panel`)
+   - Radius: `0px` (`--theme-radius`) — no rounded pill cards unless the user explicitly asks
+4. **Dead UI lock** — Do not render controls for unimplemented features (Fog of War, Shared Vision, etc.).
+
+## Layout & reflow (mandatory)
+
+- Mixed-width rows (Teams, Spawns, Forces): **never** `grid-template-columns: 1fr 1fr`.  
+  Use `flex-wrap: wrap` with explicit `flex` sizing (see `.editor-team-row`, `.editor-force-cards`).
+- Color pickers: fixed compact swatch **`36px × 32px`** — never `width: 100%` on `input[type='color']`.
+- Checkboxes + labels:  
+  `display: inline-flex; align-items: center; gap: 6px; white-space: nowrap;`  
+  (`.editor-settings label.is-check`, `.editor-ai-check`).
+- Sub-groups (`GOALS`, `BEHAVIOR FLAGS`, loot grids): full row via `.is-full-row`,  
+  `flex: 1 0 100%`, or `grid-column: 1 / -1` — never float indented beside a prior field.
+- Live Preview:
+  - `.editor-live-preview-square` → `aspect-ratio: 1 / 1; width: 100%; max-height: 100%; flex: 0 0 auto; overflow: hidden; position: relative; z-index: 1`
+  - `.editor-preview-controls-bar` → `position: relative; z-index: 10; pointer-events: auto`
+  - Host/Hold wraps + `select`/`button` → `pointer-events: auto`; pan/zoom only on the square stage, never stealing control clicks
+- Single-scroll: only `.editor-settings` scrolls vertically; nested AI/list panels stay `overflow: visible; max-height: none`.
+
+## Locked selectors (prefer these over inventing new chrome)
+
+| Concern | Selector |
+| --- | --- |
+| Tokens | `:root` `--ui-*` / `--theme-*` in `css/main.css` |
+| Bevel | `.ui-bevel` |
+| Preview square | `.editor-live-preview-square` |
+| Preview stage | `.editor-preview-zoom-stage` |
+| Controls bar | `.editor-preview-controls-bar`, `.editor-preview-host-wrap`, `.editor-preview-hold-wrap` |
+| Stats overlay | `#editor-preview-stats-popover` / `.editor-preview-stats-popover` |
+| Tooltip | `#editor-tooltip-popover` |
+| Team / Force rows | `.editor-team-row`, `.editor-force-cards` |
+| Settings wrap | `.editor-work[data-mode='objects'] .editor-settings`, `.editor-fields:not(.editor-list-grid)` |
+| Full-row blocks | `.is-full-row`, `.editor-ai-panel`, `.editor-ai-goals`, `.editor-ai-checks` |
+| Color | `.editor-settings input[type='color']` |
+
+## Workflow on every UI task
+
+1. **Inspect** — `DESIGN.md` + sibling CSS/JS that already own the panel.
+2. **Define** — affected selectors, files, states, acceptance checks.
+3. **Build** — minimal scoped Vanilla CSS/JS; reuse tokens; no Asset SVG edits.
+4. **Verify** — geometry, wrap, swatch size, checkbox alignment, full-row subgroups, preview 1:1 + control hit areas under zoom, no sibling regression, no dead UI.
+5. **Report** — exact files changed and what was verified.
+
+## Out of scope for this rule
+
+- Gameplay balance / sim rules (use pack + `js/defs`)
+- Wide Doc scans (use `Doc/00_Doc_Index.md` + `LIVING_STATE.md`)
+- Installing alternate design systems that conflict with Tactical Red

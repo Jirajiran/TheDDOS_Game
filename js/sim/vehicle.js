@@ -64,7 +64,6 @@ const TWEEN_SEC = 0.35;
 const DEFAULT_BROKEN_CLEAR_SEC = 60;
 const DEFAULT_MOBILITY_HP_RATIO = 0.45;
 const DEFAULT_MOBILITY_REPAIR_CHANCE = 0.55;
-const DEFAULT_VEHICLE_WEAPON = 'AK47';
 const VEHICLE_HALF_W = 40;
 const VEHICLE_HALF_H = 28;
 /** Ram only when |currentSpeed| reaches this (pack / vehicle). */
@@ -76,8 +75,16 @@ let _nextVehicleId = 1;
 
 export function createVehicle(opts) {
   const o = opts || {};
-  const artId = o.artId || 'Vehicle_ArmorCar';
+  const artId =
+    typeof o.artId === 'string' && o.artId.trim() ? o.artId.trim() : '';
   const maxHp = o.maxHp != null ? o.maxHp : 400;
+  const weaponId =
+    o.weaponId != null && String(o.weaponId).trim()
+      ? String(o.weaponId).trim()
+      : null;
+  const weaponMounts = Array.isArray(o.weaponMounts)
+    ? o.weaponMounts.map((m) => Object.assign({}, m))
+    : [];
   return {
     id: o.id != null ? o.id : _nextVehicleId++,
     active: true,
@@ -119,21 +126,8 @@ export function createVehicle(opts) {
     turretUnitId: o.turretUnitId != null ? o.turretUnitId : null,
     /** Player turret mode when human drives: MANUAL | ASSIST_BOT */
     turretMode: o.turretMode || VehicleTurretMode.ASSIST_BOT,
-    weaponId: o.weaponId || DEFAULT_VEHICLE_WEAPON,
-    weaponMounts: Array.isArray(o.weaponMounts)
-      ? o.weaponMounts.map((m) => Object.assign({}, m))
-      : o.weaponId || DEFAULT_VEHICLE_WEAPON
-        ? [
-            {
-              weaponId: o.weaponId || DEFAULT_VEHICLE_WEAPON,
-              baseAimDeg: 0,
-              fireArcDeg: 360,
-              controlMode: o.turretMode || VehicleTurretMode.ASSIST_BOT,
-              targetPriority: 'HOSTILE',
-              turretTurnRate: 4.5,
-            },
-          ]
-        : [],
+    weaponId: weaponId,
+    weaponMounts: weaponMounts,
     fireSyncMode: o.fireSyncMode === 'staggered' ? 'staggered' : 'simultaneous',
     infiniteAmmo: !!o.infiniteAmmo,
     mountRuntime: [],
@@ -343,14 +337,16 @@ export function isVehicleTemplateId(id) {
 }
 
 export function normalizeVehicleArtId(templateId) {
-  const s = String(templateId || '');
+  const s = String(templateId || '').trim();
+  if (!s) return '';
   if (/_Driven$|_Empty$|_Mobility$|_Broken$/i.test(s)) {
     return s.replace(/_(Driven|Empty|Mobility|Broken)$/i, '');
   }
   if (/^Vehicle_/i.test(s) || /ArmorCar/i.test(s)) {
     return s === 'Vehicle_ArmorCar_1' ? 'Vehicle_ArmorCar' : s;
   }
-  return 'Vehicle_ArmorCar';
+  // Unknown / non-vehicle id — leave empty (no Vehicle_ArmorCar invent).
+  return '';
 }
 
 export function findVehicleById(match, id) {
@@ -380,17 +376,31 @@ export function findNearbyVehicle(match, unit, radius) {
   const list = match.vehicles;
   if (!list || !list.length) return null;
   const r = radius != null ? radius : 88;
+  const face =
+    unit.facingRad != null && Number.isFinite(unit.facingRad)
+      ? unit.facingRad
+      : unit.aimRad != null
+        ? unit.aimRad
+        : 0;
+  const fx = Math.cos(face);
+  const fy = Math.sin(face);
   let best = null;
-  let bestD = r;
+  let bestScore = -Infinity;
   for (let i = 0; i < list.length; i++) {
     const v = list[i];
     if (!v || !v.active || v.state === VehicleState.Broken) continue;
     const d = Math.hypot(unit.x - v.x, unit.y - v.y);
     const reach = Math.max(r, vehicleReachRadius(v));
     if (d > reach) continue;
-    if (d > bestD && best) continue;
-    best = v;
-    bestD = d;
+    const dx = v.x - unit.x;
+    const dy = v.y - unit.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const facingDot = (dx / len) * fx + (dy / len) * fy;
+    const score = facingDot * 140 - d;
+    if (score > bestScore) {
+      bestScore = score;
+      best = v;
+    }
   }
   return best;
 }
@@ -410,7 +420,7 @@ function beginTween(unit, toX, toY, kind) {
 }
 
 /**
- * Mount: tween to Pivot_Unit, lock hands, vehicle takes team from unit.
+ * Mount: tween to Pivot_UnitDrive (fallback Pivot_Unit), lock hands, vehicle takes team from unit.
  * Empty Nature until this succeeds.
  */
 export function mountVehicle(match, unit, vehicle) {

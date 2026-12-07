@@ -185,6 +185,26 @@ export function playSfx(id) {
   replay(clip);
 }
 
+/** Short tactile UI click — respects mute / unlock. */
+export function playUiClick() {
+  playSfx('ui.click');
+}
+
+/** Mode / hotbar select tick. */
+export function playUiSelect() {
+  playSfx('ui.select');
+}
+
+/** Invalid action denial. */
+export function playUiDenial() {
+  playSfx('ui.denial');
+}
+
+/** Mark audio unlocked after a user gesture (editor / menu). */
+export function unlockAudio() {
+  unlocked = true;
+}
+
 export function playWeaponSfx(weaponId) {
   if (!weaponId) return;
   playSfx(`weapon.${weaponId}`);

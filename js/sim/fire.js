@@ -386,6 +386,11 @@ export function commitHotbarSlot(match, unit, slotIndex, isPlayer) {
     if ((match.activeHotbar | 0) !== slot) {
       clearAmmoReload(getActiveSlot(match.inventory, match.activeHotbar));
       clearReloadVisual(unit);
+      try {
+        import('../audio/sfx.js').then((m) => m.playUiSelect && m.playUiSelect());
+      } catch (_) {
+        /* sfx optional */
+      }
     }
     match.activeHotbar = slot;
     match.pendingHotbar = -1;
@@ -689,6 +694,7 @@ export function spawnProjectile(match, owner, weapon, aimRad) {
   proj.pierceConfig = weapon.pierceConfig || null;
   proj.weaponId = weapon.id;
   proj.bulletArtId = resolveBulletArtId(weapon);
+  proj.bulletColor = typeof weapon.bulletColor === 'string' && weapon.bulletColor ? weapon.bulletColor : '';
   proj.targetFaction = weapon.targetFaction || 'ENEMY';
   proj.hitMask = defaultProjectileHitMask(proj.team, proj.targetFaction);
   proj.hitBlockIds = [];

@@ -35,62 +35,69 @@
       </div>
     </section>
 
-    <section id="screen-create" class="editor-screen" hidden>
-      <form class="editor-card editor-create-card" id="editor-create-form" style="border-radius: 0; background: #121519; border: 1px solid #FF2F14; width: min(460px, calc(100% - 32px)); padding: 0; overflow: hidden; box-shadow: 0 16px 50px rgba(0,0,0,0.9);">
-        <header class="editor-matrix-modal-header" style="background: #1a1010; border-bottom: 2px solid #FF2F14; padding: 14px 20px; display: flex; align-items: center; justify-content: space-between;">
-          <div>
-            <h1 style="font-size: 16px; color: #FF2F14; font-weight: 700; letter-spacing: 1px; margin: 0;">NEW MAP</h1>
-            <p style="font-size: 11px; color: #c08080; margin: 2px 0 0; letter-spacing: 0.5px;">OPERATION AREA SETUP / COLD WAR SECTOR</p>
-          </div>
-          <button id="editor-create-close" type="button" class="editor-matrix-modal-close" style="color: #FF2F14; background: none; border: none; font-size: 22px; cursor: pointer; padding: 0; line-height: 1;">&times;</button>
-        </header>
-        <div style="padding: 20px; display: grid; gap: 14px;">
-          <label style="display: grid; gap: 4px; font-size: 12px; font-weight: 600; letter-spacing: 0.5px; color: #c0c8d0;">
-            MAP NAME
-            <input id="editor-name" value="untitled_map" style="border-radius: 0; padding: 8px 10px; background: #0a0d10; border: 1px solid #FF2F14; color: #f0e6d6;" />
-          </label>
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 12px;">
-            <label style="display: grid; gap: 4px; font-size: 12px; font-weight: 600; letter-spacing: 0.5px; color: #c0c8d0;">
-              COLUMNS
-              <input id="editor-cols" type="number" min="1" max="8" value="3" style="border-radius: 0; padding: 8px 10px; background: #0a0d10; border: 1px solid #FF2F14; color: #f0e6d6;" />
+    <section id="screen-create" class="editor-screen editor-create-screen" hidden>
+      <div class="editor-create-layout">
+        <form class="editor-card editor-create-card" id="editor-create-form">
+          <header class="editor-create-header">
+            <div>
+              <h1 class="editor-create-title">NEW MAP</h1>
+              <p class="editor-create-sub">MAP &amp; SCENARIO SETUP</p>
+            </div>
+            <button id="editor-create-close" type="button" class="editor-create-close editor-icon-close" aria-label="Close"><svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2 2L10 10M10 2L2 10" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/></svg></button>
+          </header>
+          <div class="editor-create-body">
+            <label class="editor-create-field is-row">
+              <span class="editor-create-label">MAP NAME</span>
+              <input id="editor-name" value="untitled_map" />
             </label>
-            <label style="display: grid; gap: 4px; font-size: 12px; font-weight: 600; letter-spacing: 0.5px; color: #c0c8d0;">
-              ROWS
-              <input id="editor-rows" type="number" min="1" max="8" value="3" style="border-radius: 0; padding: 8px 10px; background: #0a0d10; border: 1px solid #FF2F14; color: #f0e6d6;" />
+            <label class="editor-create-field is-row is-short">
+              <span class="editor-create-label">COLUMNS</span>
+              <input id="editor-cols" type="number" min="1" max="8" value="3" />
             </label>
-          </div>
-          <label style="display: grid; gap: 4px; font-size: 12px; font-weight: 600; letter-spacing: 0.5px; color: #c0c8d0;">
-            THEME PACK
-            <select id="editor-theme-select" style="border-radius: 0; padding: 8px 10px; background: #0a0d10; border: 1px solid #FF2F14; color: #f0e6d6;">
-              <option value="ColdWar">ColdWar</option>
-            </select>
-          </label>
-          <label style="display: grid; gap: 4px; font-size: 12px; font-weight: 600; letter-spacing: 0.5px; color: #c0c8d0;">
-            TEMPLATE ASSET
-            <select id="editor-template-select" style="border-radius: 0; padding: 8px 10px; background: #0a0d10; border: 1px solid #FF2F14; color: #f0e6d6;">
-              <option value="nope">[NOPE / NONE — BLANK / AWAITING CONFIG]</option>
-              <option value="data/maps/flatland_survival.json">Flatland Survival (JSON Template)</option>
-              <option value="data/maps/flatland_resource.json">Flatland Resource (JSON Template)</option>
-            </select>
-          </label>
-          <div class="editor-create-actions" style="display: flex; gap: 10px; margin-top: 6px;">
-            <label class="editor-import-label editor-create-import" style="border-radius: 0; flex: 1; text-align: center; justify-content: center; background: #1a1010; border: 1px solid #FF2F14; padding: 10px; color: #f0e6d6; cursor: pointer;">
-              [ IMPORT ]
-              <input
-                id="editor-create-import"
-                type="file"
-                accept="application/json,.json"
-              />
+            <label class="editor-create-field is-row is-short">
+              <span class="editor-create-label">ROWS</span>
+              <input id="editor-rows" type="number" min="1" max="8" value="3" />
             </label>
-            <button id="editor-create" type="submit" style="border-radius: 0; flex: 1; background: #FF2F14; border: 1px solid #FF2F14; color: #ffffff; font-weight: 700; padding: 10px; cursor: pointer; text-align: center;">[ CREATE ]</button>
+            <label class="editor-create-field is-row">
+              <span class="editor-create-label">THEME PACK</span>
+              <select id="editor-theme-select">
+                <option value="ColdWar">ColdWar</option>
+              </select>
+            </label>
+            <label class="editor-create-field is-row">
+              <span class="editor-create-label">TEMPLATE ASSET</span>
+              <select id="editor-template-select">
+                <option value="nope">[NOPE / NONE — BLANK / AWAITING CONFIG]</option>
+                <option value="data/maps/flatland_survival.json">Flatland Survival (JSON Template)</option>
+                <option value="data/maps/flatland_resource.json">Flatland Resource (JSON Template)</option>
+              </select>
+            </label>
+            <div class="editor-create-actions">
+              <button id="editor-resume-draft" type="button" class="editor-resume-draft" hidden>
+                Resume draft
+              </button>
+              <div class="editor-create-actions-right">
+                <label class="editor-import-label editor-create-import">
+                  [ IMPORT ]
+                  <input
+                    id="editor-create-import"
+                    type="file"
+                    accept="application/json,.json"
+                  />
+                </label>
+                <button id="editor-create" type="submit" class="editor-create-submit">[ CREATE ]</button>
+              </div>
+            </div>
+            <p id="editor-create-error" class="editor-error"></p>
           </div>
-          <button id="editor-resume-draft" type="button" hidden style="border-radius: 0; background: #1a1010; border: 1px solid #FF2F14; color: #f0e6d6; padding: 8px; cursor: pointer;">
-            Resume draft
-          </button>
-          <p id="editor-resume-hint" class="editor-note" hidden></p>
-          <p id="editor-create-error" class="editor-error" style="margin: 0; color: #FF2F14;"></p>
-        </div>
-      </form>
+        </form>
+        <aside class="editor-create-preview" aria-label="Sector grid preview">
+          <div class="editor-create-preview-frame">
+            <div id="editor-create-sector-grid" class="editor-create-sector-grid" aria-hidden="true"></div>
+          </div>
+          <p id="editor-create-sector-meta" class="editor-create-sector-meta">9 SECTORS TOTAL</p>
+        </aside>
+      </div>
     </section>
 
     <section id="screen-work" class="editor-work" data-mode="map" hidden>
@@ -122,7 +129,7 @@
             <button type="button" class="editor-menu-btn" data-menu="view" aria-haspopup="true" aria-expanded="false">View</button>
             <div class="editor-menu-dropdown" data-menu-panel="view" hidden role="menu">
               <button type="button" role="menuitem" data-action="toggle-panel">Toggle Inspector Tray</button>
-              <button type="button" role="menuitem" data-action="toggle-tools">Toggle Tools Tray</button>
+              <button type="button" role="menuitem" data-action="toggle-tools">Toggle Tools</button>
               <button type="button" role="menuitem" data-action="toggle-grid">Toggle Grid</button>
               <div class="editor-menu-fade-row">
                 <span>Tray fade</span>
@@ -134,6 +141,7 @@
 
         <div class="editor-doc-info" title="Document">
           <h1 id="editor-title">untitled_map</h1>
+          <span id="editor-dirty-badge" class="editor-dirty-badge" hidden title="Unsaved changes">unsaved</span>
           <p id="editor-copy" class="editor-note"></p>
         </div>
 
@@ -162,28 +170,52 @@
 
       <!-- MAP MODE -->
       <div id="editor-mode-pane-map" class="editor-mode-pane is-active" data-pane="map">
-        <aside id="editor-map-palette" class="editor-map-palette" aria-label="Map tools">
-          <button type="button" class="palette-btn is-active" data-palette="select" id="tool-mode-select" title="Select / Move / Pan">
-            <span class="palette-glyph" aria-hidden="true">✥</span>
-            <span class="palette-label">Select</span>
-          </button>
-          <button type="button" class="palette-btn" data-palette="block" id="tool-obj-preview" title="Place Block / Turret">
-            <span class="palette-glyph" aria-hidden="true">▣</span>
-            <span class="palette-label">Block</span>
-          </button>
-          <button type="button" class="palette-btn" data-palette="unit" id="tool-unit-preview" title="Place Unit">
-            <span class="palette-glyph" aria-hidden="true">☺</span>
-            <span class="palette-label">Unit</span>
-          </button>
-          <button type="button" class="palette-btn" data-palette="vehicle" id="tool-vehicle-preview" title="Place Vehicle (unit-host)">
-            <span class="palette-glyph" aria-hidden="true">▤</span>
-            <span class="palette-label">Vehicle</span>
-          </button>
-          <button type="button" class="palette-btn" data-palette="area" id="tool-mode-area" title="Draw / edit Areas">
-            <span class="palette-glyph" aria-hidden="true">▭</span>
-            <span class="palette-label">Area</span>
-          </button>
-        </aside>
+        <div class="editor-map-palette-stack">
+          <aside id="editor-map-palette" class="editor-map-palette" aria-label="Map tools">
+            <button type="button" class="palette-btn is-active" data-palette="select" id="tool-mode-select" title="Select / Move / Pan">
+              <span class="palette-glyph" aria-hidden="true">✥</span>
+              <span class="palette-label">Select</span>
+            </button>
+            <button type="button" class="palette-btn" data-palette="block" id="tool-obj-preview" title="Place Block / Turret">
+              <span class="palette-glyph" aria-hidden="true">▣</span>
+              <span class="palette-label">Block</span>
+            </button>
+            <button type="button" class="palette-btn" data-palette="unit" id="tool-unit-preview" title="Place Unit">
+              <span class="palette-glyph" aria-hidden="true">☺</span>
+              <span class="palette-label">Unit</span>
+            </button>
+            <button type="button" class="palette-btn" data-palette="vehicle" id="tool-vehicle-preview" title="Place Vehicle (unit-host)">
+              <span class="palette-glyph" aria-hidden="true">▤</span>
+              <span class="palette-label">Vehicle</span>
+            </button>
+            <button type="button" class="palette-btn" data-palette="area" id="tool-mode-area" title="Draw / edit Areas">
+              <span class="palette-glyph" aria-hidden="true">▭</span>
+              <span class="palette-label">Area</span>
+            </button>
+          </aside>
+          <div id="tool-flyout" class="tool-flyout" hidden>
+            <header class="tool-flyout-head">
+              <strong id="tool-flyout-title">Unit</strong>
+              <button type="button" id="tool-flyout-close" class="tool-flyout-close editor-icon-close" aria-label="Close palette"><svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2 2L10 10M10 2L2 10" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/></svg></button>
+            </header>
+            <div class="tool-flyout-controls">
+              <label class="tool-flyout-team" id="tool-flyout-team-obj-wrap" hidden>
+                <span>Team</span>
+                <select id="tool-obj-team" aria-label="Object team"></select>
+              </label>
+              <label class="tool-flyout-team" id="tool-flyout-team-unit-wrap">
+                <span>Team</span>
+                <select id="tool-unit-team" aria-label="Unit team"></select>
+              </label>
+              <div class="tool-flyout-snap" id="tool-flyout-snap-wrap" hidden title="Alt temporarily inverts Snap/Free">
+                <button type="button" id="tool-place-snap" class="tool-btn tool-flyout-snap-btn" data-snap="snap">Snap</button>
+                <button type="button" id="tool-place-free" class="tool-btn tool-flyout-snap-btn is-on" data-snap="free">Free</button>
+              </div>
+              <input id="tool-flyout-search" type="search" class="tool-flyout-search" placeholder="Search..." aria-label="Filter templates" />
+            </div>
+            <div id="tool-flyout-grid" class="tool-flyout-grid" role="listbox" aria-label="Template icons"></div>
+          </div>
+        </div>
 
         <div class="editor-body editor-map-stage">
           <div class="editor-map-wrap">
@@ -218,98 +250,143 @@
             <div id="editor-panel-slot-map" class="editor-panel-slot"></div>
           </aside>
 
-          <div id="editor-tools-tray" class="editor-tools-tray" aria-label="Bottom tools tray">
-            <button
-              id="editor-tools-toggle"
-              type="button"
-              class="editor-tray-handle editor-tools-toggle"
-              aria-expanded="true"
-              aria-controls="editor-map-tools"
-              title="Show / hide map tools tray"
-            >
-              <span class="handle-glyph" aria-hidden="true">⌄</span>
-              <span class="handle-label">Tools</span>
-            </button>
-            <div id="editor-map-tools" class="editor-map-tools">
-              <div id="tool-slot-obj" class="tool-slot">
-                <div class="tool-slot-controls">
-                  <label class="tool-slot-row">
-                    <span>Team</span>
-                    <select id="tool-obj-team" aria-label="Object team"></select>
-                  </label>
-                  <div class="tool-slot-row">
-                    <span>Object</span>
-                    <div id="tool-obj-picker" class="tool-picker">
-                      <button id="tool-obj-picker-btn" type="button" class="tool-picker-btn" aria-haspopup="listbox" aria-expanded="false">—</button>
-                      <div id="tool-obj-menu" class="tool-picker-menu" role="listbox" hidden></div>
-                    </div>
-                  </div>
-                </div>
-              </div>
+        </div>
+      </div>
 
-              <div id="tool-slot-unit" class="tool-slot">
-                <div class="tool-slot-controls">
-                  <label class="tool-slot-row">
-                    <span>Team</span>
-                    <select id="tool-unit-team" aria-label="Unit team"></select>
-                  </label>
-                  <div class="tool-slot-row">
-                    <span>Unit</span>
-                    <div id="tool-unit-picker" class="tool-picker">
-                      <button id="tool-unit-picker-btn" type="button" class="tool-picker-btn" aria-haspopup="listbox" aria-expanded="false">—</button>
-                      <div id="tool-unit-menu" class="tool-picker-menu" role="listbox" hidden></div>
-                    </div>
-                  </div>
-                </div>
-              </div>
-
-              <div class="tool-group" title="Tactical graph pipeline">
-                <button id="tool-graph-auto" type="button" class="tool-btn" title="Step 1 — Auto-generate nav graph + cover">Bake Graph</button>
-                <button id="tool-graph-check" type="button" class="tool-btn" title="Step 2 — Quality check disconnected / weak cover">Check Graph</button>
-                <button id="tool-graph-manual" type="button" class="tool-btn" title="Step 3 — Manual cleanup (toggle cover override)">Edit Cover</button>
-              </div>
-              <div class="tool-camera-group">
-                <button id="tool-zoom-out" type="button" class="tool-btn is-compact" title="Zoom out (-)">−</button>
-                <button id="tool-zoom-reset" type="button" class="tool-btn is-compact" title="Reset camera to fit map (0)">100%</button>
-                <button id="tool-zoom-in" type="button" class="tool-btn is-compact" title="Zoom in (+)">+</button>
-              </div>
+      <!-- OBJECTS — window panel over Map (20|60|20 inside) -->
+      <div id="editor-mode-pane-objects" class="editor-mode-pane editor-window-pane" data-pane="objects" hidden>
+        <div id="editor-objects-shell" class="editor-ws-shell editor-objects-shell editor-window-shell">
+          <header class="editor-window-titlebar" data-window="objects">
+            <span class="editor-window-title">Objects</span>
+            <div class="editor-window-actions">
+              <button type="button" class="editor-window-max editor-icon-close ui-bevel" data-window="objects" title="Maximize" aria-label="Maximize">□</button>
+              <button type="button" class="editor-window-close editor-icon-close ui-bevel" data-window="objects" title="Close" aria-label="Close"><svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2 2L10 10M10 2L2 10" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/></svg></button>
             </div>
+          </header>
+          <div class="editor-ws-topbar">
+            <div id="editor-ws-tabs-objects" class="editor-ws-tabs"></div>
           </div>
+          <div
+            id="editor-ws-cols-objects"
+            class="editor-ws-cols"
+            style="--ws-left: 20%; --ws-mid: 60%; --ws-right: 20%"
+          >
+            <div id="editor-ws-left-objects" class="editor-ws-pane editor-ws-left"></div>
+            <div
+              class="editor-ws-splitter"
+              data-ws="objects"
+              data-edge="left"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize rail"
+              tabindex="0"
+            ></div>
+            <div id="editor-ws-mid-objects" class="editor-ws-pane editor-ws-mid"></div>
+            <div
+              class="editor-ws-splitter"
+              data-ws="objects"
+              data-edge="right"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize live preview"
+              tabindex="0"
+            ></div>
+            <aside id="editor-objects-preview" class="editor-ws-pane editor-objects-preview" aria-label="Live Preview">
+              <header class="editor-objects-preview-head">Live Preview</header>
+              <div id="editor-objects-preview-body" class="editor-objects-preview-body">
+                <p class="editor-note">Select a record to preview art.</p>
+              </div>
+            </aside>
+          </div>
+          <!-- Legacy slot kept for reparent fallback; hidden when workspace hosts are used -->
+          <div id="editor-panel-slot-objects" class="editor-panel-slot editor-objects-main" hidden></div>
         </div>
       </div>
 
-      <!-- OBJECTS MODE — WC3 3-column -->
-      <div id="editor-mode-pane-objects" class="editor-mode-pane" data-pane="objects" hidden>
-        <div class="editor-objects-shell">
-          <div id="editor-panel-slot-objects" class="editor-panel-slot editor-objects-main"></div>
-          <aside id="editor-objects-preview" class="editor-objects-preview" aria-label="Live Preview">
-            <header class="editor-objects-preview-head">Live Preview</header>
-            <div id="editor-objects-preview-body" class="editor-objects-preview-body">
-              <p class="editor-note">Select a record to preview art.</p>
+      <!-- RULES & WAVES — window panel over Map -->
+      <div id="editor-mode-pane-rules" class="editor-mode-pane editor-window-pane" data-pane="rules" hidden>
+        <div id="editor-rules-shell" class="editor-ws-shell editor-rules-shell editor-window-shell">
+          <header class="editor-window-titlebar" data-window="rules">
+            <span class="editor-window-title">Rules &amp; Waves</span>
+            <div class="editor-window-actions">
+              <button type="button" class="editor-window-max editor-icon-close ui-bevel" data-window="rules" title="Maximize" aria-label="Maximize">□</button>
+              <button type="button" class="editor-window-close editor-icon-close ui-bevel" data-window="rules" title="Close" aria-label="Close"><svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2 2L10 10M10 2L2 10" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/></svg></button>
             </div>
-          </aside>
+          </header>
+          <div class="editor-ws-topbar">
+            <div id="editor-ws-tabs-rules" class="editor-ws-tabs"></div>
+          </div>
+          <div
+            id="editor-ws-cols-rules"
+            class="editor-ws-cols"
+            style="--ws-left: 20%; --ws-mid: 60%; --ws-right: 20%"
+          >
+            <div id="editor-ws-left-rules" class="editor-ws-pane editor-ws-left"></div>
+            <div
+              class="editor-ws-splitter"
+              data-ws="rules"
+              data-edge="left"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize rail"
+              tabindex="0"
+            ></div>
+            <div id="editor-ws-mid-rules" class="editor-ws-pane editor-ws-mid"></div>
+            <div
+              class="editor-ws-splitter"
+              data-ws="rules"
+              data-edge="right"
+              role="separator"
+              aria-orientation="vertical"
+              aria-label="Resize side pane"
+              tabindex="0"
+            ></div>
+            <aside id="editor-rules-preview" class="editor-ws-pane editor-objects-preview" aria-label="Rules side pane">
+              <header class="editor-objects-preview-head">Notes</header>
+              <div id="editor-rules-preview-body" class="editor-objects-preview-body">
+                <p class="editor-note">Rules &amp; Waves — edit teams, spawns, and win conditions in the center column.</p>
+              </div>
+            </aside>
+          </div>
+          <div id="editor-panel-slot-rules" class="editor-panel-slot editor-rules-shell" hidden></div>
         </div>
       </div>
 
-      <!-- RULES & WAVES MODE -->
-      <div id="editor-mode-pane-rules" class="editor-mode-pane" data-pane="rules" hidden>
-        <div id="editor-panel-slot-rules" class="editor-panel-slot editor-rules-shell"></div>
-      </div>
-
-      <!-- Single panel instance — reparented into the active mode slot -->
+      <!-- Single panel instance — logical root; Objects/Rules render into workspace hosts -->
       <aside id="editor-panel" class="editor-panel" hidden></aside>
+
+      <footer id="editor-status-bar" class="editor-status-bar" aria-label="Status">
+        <span id="editor-status-l3">L3: —, —</span>
+        <span id="editor-status-tool">Tool: —</span>
+        <span id="editor-status-sel">0 selected</span>
+        <span id="editor-status-zoom">100%</span>
+        <div id="editor-status-tools" class="editor-status-tools" aria-label="Map utilities">
+          <button id="tool-graph-auto" type="button" class="tool-btn is-status" title="Bake Graph">Bake</button>
+          <button id="tool-graph-check" type="button" class="tool-btn is-status" title="Check Graph">Check</button>
+          <button id="tool-graph-manual" type="button" class="tool-btn is-status" title="Edit Cover">Manual</button>
+          <span class="editor-status-sep" aria-hidden="true">|</span>
+          <button id="tool-zoom-out" type="button" class="tool-btn is-status is-compact" title="Zoom out (-)">−</button>
+          <button id="tool-zoom-reset" type="button" class="tool-btn is-status is-compact" title="Reset camera (0)">100%</button>
+          <button id="tool-zoom-in" type="button" class="tool-btn is-status is-compact" title="Zoom in (+)">+</button>
+        </div>
+        <span id="build-version-overlay" class="build-version-overlay">v1.0.5-DDOS-Stage5</span>
+      </footer>
     </section>
     <div id="editor-notice" class="editor-notice" hidden>
       <div class="editor-card editor-notice-card">
-        <h2 id="editor-notice-title" class="editor-notice-title" hidden></h2>
-        <p id="editor-notice-text"></p>
-        <label id="editor-notice-prompt-wrap" class="editor-notice-prompt" hidden>
-          <span id="editor-notice-prompt-label" class="editor-note">Value</span>
-          <input id="editor-notice-input" type="text" autocomplete="off" />
-        </label>
-        <div class="editor-notice-actions">
-          <button id="editor-notice-ok" type="button">OK</button>
-          <button id="editor-notice-cancel" type="button">Cancel</button>
+        <header class="editor-notice-header">
+          <h2 id="editor-notice-title" class="editor-notice-title" hidden></h2>
+        </header>
+        <div class="editor-notice-body">
+          <p id="editor-notice-text"></p>
+          <label id="editor-notice-prompt-wrap" class="editor-notice-prompt" hidden>
+            <span id="editor-notice-prompt-label" class="editor-note">Value</span>
+            <input id="editor-notice-input" type="text" autocomplete="off" />
+          </label>
+          <div class="editor-notice-actions">
+            <button id="editor-notice-ok" type="button">OK</button>
+            <button id="editor-notice-cancel" type="button">Cancel</button>
+          </div>
         </div>
       </div>
     </div>
@@ -319,7 +396,7 @@
       <div class="editor-matrix-modal-dialog">
         <header class="editor-matrix-modal-header">
           <h2>Damage &amp; Armor Multiplier Matrix</h2>
-          <button id="editor-matrix-close" class="editor-matrix-modal-close" type="button">&times;</button>
+          <button id="editor-matrix-close" class="editor-matrix-modal-close editor-icon-close" type="button" aria-label="Close"><svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true"><path d="M2 2L10 10M10 2L2 10" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/></svg></button>
         </header>
         <div id="editor-matrix-body" class="editor-matrix-modal-body"></div>
         <footer class="editor-matrix-modal-footer">
@@ -327,7 +404,6 @@
         </footer>
       </div>
     </div>
-    <div id="build-version-overlay" style="position: fixed; left: 8px; bottom: 8px; z-index: 999999; color: #ffffff; font-family: monospace; font-size: 11px; pointer-events: none; text-shadow: 1px 1px 2px rgba(0,0,0,0.9); background: rgba(0,0,0,0.3); padding: 2px 6px; border-radius: 0; opacity: 0.5;">v1.0.5-DDOS-Stage5</div>
     <script type="module" src="js/editor/main.js"></script>
   </body>
 </html>

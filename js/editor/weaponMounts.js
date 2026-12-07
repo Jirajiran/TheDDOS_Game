@@ -13,6 +13,24 @@ export const CONTROL_MODE = Object.freeze({
   MANUAL: 'MANUAL',
 });
 
+/** Mount target-priority presets (also valid entries for unit targetPriorityList). */
+export const TARGET_PRIORITY_PRESETS = Object.freeze([
+  'HOSTILE',
+  'CLOSEST',
+  'STRONGEST',
+  'WEAKEST',
+  'PLAYER',
+  'VEHICLE',
+  'STRUCTURE',
+]);
+
+function normalizeTargetPriority(raw) {
+  const value = typeof raw === 'string' ? raw.trim().toUpperCase() : '';
+  if (!value) return 'HOSTILE';
+  if (TARGET_PRIORITY_PRESETS.indexOf(value) >= 0) return value;
+  return value;
+}
+
 /** @returns {object} */
 export function createEmptyMount(partial) {
   const p = partial || {};
@@ -24,10 +42,7 @@ export function createEmptyMount(partial) {
       p.controlMode === CONTROL_MODE.MANUAL
         ? CONTROL_MODE.MANUAL
         : CONTROL_MODE.ASSIST_BOT,
-    targetPriority:
-      typeof p.targetPriority === 'string' && p.targetPriority
-        ? p.targetPriority
-        : 'HOSTILE',
+    targetPriority: normalizeTargetPriority(p.targetPriority),
     turretTurnRate:
       p.turretTurnRate != null ? Number(p.turretTurnRate) || 0 : 4.5,
   };
@@ -64,6 +79,12 @@ export function normalizeWeaponMounts(record, pivotCount) {
     else mounts[0] = createEmptyMount(Object.assign({}, mounts[0], { weaponId: record.weaponId }));
   }
 
+  if (n === 0) {
+    // No pivots on selected art — do not invent Mount #1 rows.
+    record.weaponMounts = [];
+    return [];
+  }
+
   while (mounts.length < n) {
     const seed =
       mounts[0] && mounts[0].weaponId
@@ -78,7 +99,7 @@ export function normalizeWeaponMounts(record, pivotCount) {
         : createEmptyMount();
     mounts.push(seed);
   }
-  if (n > 0 && mounts.length > n) mounts = mounts.slice(0, n);
+  if (mounts.length > n) mounts = mounts.slice(0, n);
 
   for (let i = 0; i < mounts.length; i++) {
     mounts[i] = createEmptyMount(mounts[i] || {});

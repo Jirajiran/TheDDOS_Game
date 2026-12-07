@@ -261,10 +261,36 @@ export function installPlayPanels(api) {
       rect.setAttribute('width', String(SLOT_BODY));
       rect.setAttribute('height', String(SLOT_BODY));
       rect.setAttribute('fill', 'none');
-      rect.setAttribute('stroke', '#ffe08a');
+      rect.setAttribute('stroke', '#FF2F14');
       rect.setAttribute('stroke-width', '3');
       g.appendChild(rect);
+      const bar = document.createElementNS(SVG_NS, 'rect');
+      bar.setAttribute('data-slot-accent', '1');
+      bar.setAttribute('x', String(-half));
+      bar.setAttribute('y', String(half - 4));
+      bar.setAttribute('width', String(SLOT_BODY));
+      bar.setAttribute('height', '4');
+      bar.setAttribute('fill', '#FF2F14');
+      g.appendChild(bar);
       panel.appendChild(g);
+    } else {
+      const rect = g.querySelector('rect:not([data-slot-accent])');
+      if (rect) {
+        rect.setAttribute('stroke', '#FF2F14');
+        rect.setAttribute('stroke-width', '3');
+      }
+      let bar = g.querySelector('[data-slot-accent]');
+      if (!bar) {
+        const half = SLOT_BODY / 2;
+        bar = document.createElementNS(SVG_NS, 'rect');
+        bar.setAttribute('data-slot-accent', '1');
+        bar.setAttribute('x', String(-half));
+        bar.setAttribute('y', String(half - 4));
+        bar.setAttribute('width', String(SLOT_BODY));
+        bar.setAttribute('height', '4');
+        bar.setAttribute('fill', '#FF2F14');
+        g.appendChild(bar);
+      }
     }
     api.setVisible(g, !!selected);
   }
@@ -369,11 +395,27 @@ export function installPlayPanels(api) {
     }
   }
   
+  function setSlidePanel(el, on) {
+    if (!el) return;
+    const was = el.style.display !== 'none' && el.getAttribute('display') !== 'none';
+    if (on) {
+      api.setVisible(el, true);
+      if (!was) {
+        el.classList.remove('ui-panel-slide-open');
+        void el.getBoundingClientRect();
+        el.classList.add('ui-panel-slide-open');
+      }
+    } else {
+      el.classList.remove('ui-panel-slide-open');
+      api.setVisible(el, false);
+    }
+  }
+
   api.syncModals = function syncModals() {
-    api.setVisible(api.$('Anchor_Center_1'), api.state.craftOpen);
-    api.setVisible(api.$('Anchor_Center_2'), api.state.settingOpen);
+    setSlidePanel(api.$('Anchor_Center_1'), api.state.craftOpen);
+    setSlidePanel(api.$('Anchor_Center_2'), api.state.settingOpen);
     api.setVisible(api.$('Anchor_Top_Left_2'), api.state.genOpen);
-    api.setVisible(api.$('Anchor_Center_3'), api.state.endOpen);
+    setSlidePanel(api.$('Anchor_Center_3'), api.state.endOpen);
     api.setVisible(api.$('Anchor_Top_Left_3'), !!api.state.upgradeOpen);
     api.setVisible(api.$('Panel_objective'), api.state.objectiveOpen);
     api.setVisible(api.$('btn_interactive'), api.state.interactiveVisible);
@@ -1042,6 +1084,25 @@ export function installPlayPanels(api) {
     api.applyTextColumn(api.$('Number_Wave'), 'end');
     api.applyTextColumn(api.$('ObjectiveDetail'), 'start');
     api.applyTextColumn(api.$('GunDetail'), 'start');
+
+    const baseMax = Math.max(0, hud.baseMaxHp || 0);
+    const baseHp = Math.max(0, hud.baseHp || 0);
+    const baseCritical = baseMax > 0 && baseHp / baseMax < 0.25;
+    let magEmpty = false;
+    if (hud.ammoInMag != null && hud.hasWeapon) {
+      magEmpty = Number(hud.ammoInMag) <= 0;
+    } else {
+      const line = String(hud.ammoLine || '');
+      magEmpty = /AMMO\s*:\s*0(?:\s|\/|$)/i.test(line);
+    }
+    const critical = !!(baseCritical || magEmpty);
+    const app = document.getElementById('app');
+    if (app) app.classList.toggle('is-critical-pulse', critical);
+    const uiRoot = api.state && api.state.svgRoot;
+    if (uiRoot) {
+      uiRoot.classList.add('player-ui-root');
+      uiRoot.classList.toggle('is-critical-pulse', critical);
+    }
   }
   
   api.syncHpFill = function syncHpFill(hp, maxHp, dt) {

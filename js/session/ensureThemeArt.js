@@ -13,6 +13,7 @@ import { initUnitVisualFromSvgText, isUnitVisualReady } from '../view/unitVisual
 import { preloadBlockArt } from '../view/blockArt.js';
 import { preloadVehicleArt } from '../view/vehicleArt.js';
 import { preloadEquipArtCache } from '../view/cosmetics.js';
+import { loadUiThemeCatalog } from '../ui/themeLoader.js';
 
 /**
  * @param {{
@@ -57,6 +58,9 @@ export async function ensureThemeArtReady(opts = {}) {
     preloadVehicleArt(),
     preloadEquipArtCache(),
   ]);
+
+  report(95, 'UI theme swatches…');
+  await loadUiThemeCatalog({ themeId: ACTIVE_THEME, force: !!opts.force });
 
   report(100, 'Theme art ready');
   return { ok: true, reused: false, themeId: ACTIVE_THEME };

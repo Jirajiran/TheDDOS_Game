@@ -15,6 +15,7 @@ import {
   resolvePreviewArtGroupId,
   resolveUnitParts,
   UNIT_RIG_GROUP_ID,
+  ICON_ITEM_FILE,
   UNIT_TEMPLATE_FILE,
   VEHICLE_ART_FILE,
   vehicleStateArtGroupId,
@@ -135,6 +136,9 @@ function domainArtText(pack, file) {
   if (path === VEHICLE_ART_FILE() || /Vehicle_Catalog\.svg$/i.test(path)) {
     return pack.vehicleArt || '';
   }
+  if (path === ICON_ITEM_FILE() || /Icon_Catalog\.svg$/i.test(path)) {
+    return pack.iconArt || '';
+  }
   if (path === BLOCK_ART_FILE() || /Block_Catalog\.svg$/i.test(path)) {
     return pack.blockArt || '';
   }
@@ -182,7 +186,24 @@ function pivotIdMatches(id, baseName) {
   const base = String(id || '').replace(/(_FL)+$/g, '');
   if (!base || !baseName) return false;
   if (base === baseName) return true;
-  return base.indexOf(baseName + '_') === 0;
+  if (base.toLowerCase() === String(baseName).toLowerCase()) return true;
+  return base.indexOf(baseName + '_') === 0 ||
+    base.toLowerCase().indexOf(String(baseName).toLowerCase() + '_') === 0;
+}
+
+/** Weapon/turret mount pivots: 3-letter prefix, case-insensitive (tur/wea/wep/gun). */
+const MOUNT_PIVOT_RE = /^Pivot_(tur|wea|wep|gun)[a-z]*(?:_(\d+))?$/i;
+
+function isMountPivotId(id) {
+  const base = String(id || '').replace(/(_FL)+$/g, '');
+  return MOUNT_PIVOT_RE.test(base);
+}
+
+function mountPivotSortIndex(id) {
+  const base = String(id || '').replace(/(_FL)+$/g, '');
+  const m = MOUNT_PIVOT_RE.exec(base);
+  if (!m) return 0;
+  return m[2] != null ? Number(m[2]) || 0 : 0;
 }
 
 /** Nested Layer_1 translate when Pivot_* share one parent matrix. */
@@ -195,24 +216,83 @@ function pivotNestedLayerOffset(el) {
   return readTransformTranslate(layer.getAttribute('transform'));
 }
 
-/** All pivots matching base name (Base has 4× Pivot_turrent_N; Turret has 1). */
+/** Temporarily mount a detached SVG subtree so getBBox / CTM work. */
+function withAttachedSvgRoot(root, fn) {
+  if (!root) return fn();
+  if (root.ownerSVGElement || String(root.nodeName || '').toLowerCase() === 'svg') {
+    return fn();
+  }
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', '8');
+  svg.setAttribute('height', '8');
+  svg.style.cssText =
+    'position:fixed;left:-10000px;top:-10000px;opacity:0;pointer-events:none;';
+  document.body.appendChild(svg);
+  svg.appendChild(root);
+  try {
+    return fn();
+  } finally {
+    if (svg.contains(root)) svg.removeChild(root);
+    svg.remove();
+  }
+}
+
+/**
+ * Pivot local in SizeView space after normalize.
+ * Prefer getBBox center of the pivot marker (handles Pivot_Weapon Layer_1 + path,
+ * matrix scale, nested translates) — not group translate alone.
+ */
 function pivotLocalOffsets(root, baseName) {
   const out = [];
   if (!root || !baseName) return out;
-  // After SizeView normalize, root translate (−sv) + child = offset from SizeView origin.
-  const rootOff = readTransformTranslate(root.getAttribute('transform'));
-  const nodes = root.querySelectorAll('[id]');
-  for (let i = 0; i < nodes.length; i++) {
-    const id = String(nodes[i].getAttribute('id') || '').replace(/(_FL)+$/g, '');
-    if (!pivotIdMatches(id, baseName)) continue;
-    const childOff = readTransformTranslate(nodes[i].getAttribute('transform'));
-    const nest = pivotNestedLayerOffset(nodes[i]);
-    out.push({
-      x: rootOff.x + childOff.x + nest.x,
-      y: rootOff.y + childOff.y + nest.y,
-    });
-  }
-  return out;
+  return withAttachedSvgRoot(root, () => {
+    // After SizeView normalize, root translate (−sv) + child = offset from SizeView origin.
+    const rootOff = readTransformTranslate(root.getAttribute('transform'));
+    const nodes = root.querySelectorAll('[id]');
+    const scored = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const id = String(nodes[i].getAttribute('id') || '').replace(/(_FL)+$/g, '');
+      if (!pivotIdMatches(id, baseName)) continue;
+      const child = markerCenterUnderRoot(root, nodes[i]);
+      scored.push({
+        sort: mountPivotSortIndex(id),
+        x: rootOff.x + child.x,
+        y: rootOff.y + child.y,
+      });
+    }
+    scored.sort((a, b) => a.sort - b.sort);
+    for (let i = 0; i < scored.length; i++) {
+      out.push({ x: scored[i].x, y: scored[i].y });
+    }
+    return out;
+  });
+}
+
+/** All mount pivots via 3-letter prefix (Pivot_tur*, Pivot_wea*, Pivot_wep*, Pivot_gun*). */
+function pivotMountLocals(root) {
+  const out = [];
+  if (!root) return out;
+  return withAttachedSvgRoot(root, () => {
+    const rootOff = readTransformTranslate(root.getAttribute('transform'));
+    const nodes = root.querySelectorAll('[id]');
+    const scored = [];
+    for (let i = 0; i < nodes.length; i++) {
+      const rawId = String(nodes[i].getAttribute('id') || '');
+      const id = rawId.replace(/(_FL)+$/g, '');
+      if (!isMountPivotId(id)) continue;
+      const child = markerCenterUnderRoot(root, nodes[i]);
+      scored.push({
+        sort: mountPivotSortIndex(id),
+        x: rootOff.x + child.x,
+        y: rootOff.y + child.y,
+      });
+    }
+    scored.sort((a, b) => a.sort - b.sort);
+    for (let i = 0; i < scored.length; i++) {
+      out.push({ x: scored[i].x, y: scored[i].y });
+    }
+    return out;
+  });
 }
 
 /**
@@ -331,19 +411,43 @@ export function resolveMountGunGroup(weapon) {
   return shownWeaponModel(weapon) || '';
 }
 
-/** Local SizeView-space Pivot_turrent_* list (empty if none). */
+/**
+ * Local SizeView-space Pivot_turrent_* list (empty if none).
+ * Vehicle artId may be base (Vehicle_ArmorCar) or stated (Vehicle_ArmorCar_Driven).
+ */
 export function listTurretPivotLocals(pack, artId) {
   if (!pack || !artId) return [];
-  const resolved = resolvePreviewArtGroupId(artId) || artId;
-  const hullId = /^Vehicle_/i.test(resolved)
-    ? vehicleStateArtGroupId(resolved, 'Driven')
-    : resolved;
-  const parsed = getParsedArtForGroup(pack, hullId);
-  const clone = cloneArtGroup(parsed, hullId);
-  if (!clone) return [];
-  let pivots = pivotLocalOffsets(clone, 'Pivot_turrent');
-  if (!pivots.length) pivots = pivotLocalOffsets(clone, 'Pivot_Turret');
-  return pivots;
+  const raw = String(artId).trim();
+  if (!raw) return [];
+  const resolved = resolvePreviewArtGroupId(raw) || raw;
+  const candidates = [];
+  const add = (id) => {
+    if (id && candidates.indexOf(id) < 0) candidates.push(id);
+  };
+  const isVehicle = /^Vehicle_/i.test(resolved) || /^Vehicle_/i.test(raw);
+  if (isVehicle) {
+    add(vehicleStateArtGroupId(resolved, 'Driven'));
+    add(vehicleStateArtGroupId(raw, 'Driven'));
+    add(vehicleStateArtGroupId(resolved, 'Empty'));
+    add(vehicleStateArtGroupId(raw, 'Empty'));
+    add(resolved);
+    add(raw);
+  } else {
+    add(resolved);
+    add(raw);
+  }
+  for (let c = 0; c < candidates.length; c++) {
+    const hullId = candidates[c];
+    const parsed = getParsedArtForGroup(pack, hullId);
+    if (!parsed) continue;
+    const clone = cloneArtGroup(parsed, hullId);
+    if (!clone) continue;
+    let pivots = pivotMountLocals(clone);
+    if (!pivots.length) pivots = pivotLocalOffsets(clone, 'Pivot_turrent');
+    if (!pivots.length) pivots = pivotLocalOffsets(clone, 'Pivot_Turret');
+    if (pivots.length) return pivots;
+  }
+  return [];
 }
 
 /** Count Pivot_turrent on an art group (Base×4 / Turret×1 / Vehicle×N). */
@@ -429,6 +533,20 @@ function isWearArtGroupId(artId) {
   return /^Asset_Arm_Vest|^Asset_Top_|^Item_shiled/i.test(String(artId || ''));
 }
 
+/** Weapon_* catalog groups — SizeView scale 1 layer; never Held_At_Pivot. */
+function isWeaponArtGroupId(artId) {
+  return /^Weapon_/i.test(String(artId || ''));
+}
+
+/** Driver seat: Pivot_UnitDrive first, then Pivot_Unit. Never invent {0,0}. */
+function vehicleDriverSeatLocal(hull) {
+  return (
+    pivotLocalOffset(hull, 'Pivot_UnitDrive') ||
+    pivotLocalOffset(hull, 'Pivot_Unit') ||
+    null
+  );
+}
+
 /**
  * ARMOR / SHIELD / Vest / Helmet — wear channel only, never Pivot_Arm held.
  */
@@ -510,10 +628,17 @@ export function resolveUnitWeaponSpec(doc, unitRecord) {
   // currentSlot on a wear row → bare hand (wear paints via resolveActiveWearSpec only).
   if (isWearLoadoutItem(doc, itemId)) return null;
   if (!isHoldableLoadoutItem(doc, itemId)) return null;
+  const previewHold =
+    unitRecord.previewHoldStyle === 'hold_Gun' || unitRecord.previewHoldStyle === 'hold_Gun_2'
+      ? unitRecord.previewHoldStyle
+      : '';
   const weaponId = heldWeaponId(doc, itemId);
   if (weaponId) {
     const weapon = weaponRecordOf(doc, weaponId);
-    return weapon ? weaponPreviewSpec(weapon) : null;
+    if (!weapon) return null;
+    const spec = weaponPreviewSpec(weapon);
+    if (previewHold) return Object.assign({}, spec, { hold: previewHold });
+    return spec;
   }
   const item = doc && doc.items ? doc.items[itemId] || doc.items[itemId.toUpperCase()] : null;
   const art =
@@ -1356,8 +1481,14 @@ function buildBlueprintArmsLayer(parsed, parts, spec, pack, wear, bp) {
     );
     if (vestArm) wrap.appendChild(vestArm);
 
-    if (which === 1 && spec && spec.group && !isWearArtGroupId(spec.group)) {
-      // Holdable only — weaponClone/cloneArtGroup SizeView-normalize before strip.
+    // Block / Item / Tool / Placeable only — Weapon_* is a template-space layer.
+    if (
+      which === 1 &&
+      spec &&
+      spec.group &&
+      !isWearArtGroupId(spec.group) &&
+      !isWeaponArtGroupId(spec.group)
+    ) {
       const gun = pack
         ? cloneWeaponFromPack(pack, spec.group)
         : weaponClone(parsed, spec.group);
@@ -1409,14 +1540,27 @@ function composeOnTemplate(parsed, parts, spec, pack, wear) {
   const arms = buildBlueprintArmsLayer(parsed, parts, spec, pack, wear, bp);
 
   const nodes = [];
-  if (parts.bottomArtId) {
-    const bottom = cloneArtGroup(parsed, parts.bottomArtId);
+  const bottomLayers =
+    Array.isArray(parts.bottomArtIds) && parts.bottomArtIds.length
+      ? parts.bottomArtIds
+      : parts.bottomArtId
+        ? [parts.bottomArtId]
+        : [];
+  for (let bi = 0; bi < bottomLayers.length; bi++) {
+    const bottom = cloneArtGroup(parsed, bottomLayers[bi]);
     if (bottom) {
       stripReferenceMarkers(bottom);
       nodes.push(bottom);
     }
   }
   if (arms && arms.childNodes.length) nodes.push(arms);
+  // Weapon_*: SizeView scale = 1 in Template space (not Held_At_Pivot / 0.75).
+  if (spec && spec.group && isWeaponArtGroupId(spec.group) && !isWearArtGroupId(spec.group)) {
+    const gun = pack
+      ? cloneWeaponFromPack(pack, spec.group)
+      : weaponClone(parsed, spec.group);
+    if (gun) nodes.push(gun);
+  }
   if (parts.bodyArtId) {
     const body = cloneArtGroup(parsed, parts.bodyArtId);
     if (body) {
@@ -1431,8 +1575,14 @@ function composeOnTemplate(parsed, parts, spec, pack, wear) {
       nodes.push(eye);
     }
   }
-  if (parts.topArtId) {
-    const top = cloneArtGroup(parsed, parts.topArtId);
+  const topLayers =
+    Array.isArray(parts.topArtIds) && parts.topArtIds.length
+      ? parts.topArtIds
+      : parts.topArtId
+        ? [parts.topArtId]
+        : [];
+  for (let ti = 0; ti < topLayers.length; ti++) {
+    const top = cloneArtGroup(parsed, topLayers[ti]);
     if (top) {
       stripReferenceMarkers(top);
       nodes.push(top);
@@ -1786,16 +1936,30 @@ const MAIN_POOL_OPTS = Object.freeze({ pool: 'main' });
 /**
  * Map / tool unit icon — Main Draw Pool only (never Draft preview).
  */
-export function buildUnitMapIcon(parsed, doc, unitRecord, x, y, width, height, pack, onPoolReady) {
+function wrapFacing(node, x, y, width, height, facingRad) {
+  if (!node) return null;
+  if (facingRad == null || !Number.isFinite(Number(facingRad))) return node;
+  const face = Number(facingRad);
+  const wrap = document.createElementNS(SVG_NS, 'g');
+  const cx = x + width / 2;
+  const cy = y + height / 2;
+  // Math 0=+X; art authored +Y → visual = facingRad - π/2.
+  const deg = ((face - Math.PI / 2) * 180) / Math.PI;
+  wrap.setAttribute('transform', 'rotate(' + deg + ' ' + cx + ' ' + cy + ')');
+  wrap.appendChild(node);
+  return wrap;
+}
+
+export function buildUnitMapIcon(parsed, doc, unitRecord, x, y, width, height, pack, onPoolReady, facingRad) {
   const entry = ensureUnitPoolEntry(pack, doc, unitRecord, onPoolReady, MAIN_POOL_OPTS);
   if (!entry) return null;
-  return poolSpriteImage(entry, x, y, width, height);
+  return poolSpriteImage(entry, x, y, width, height, facingRad);
 }
 
 /**
  * Map / tool structure icon — Main Draw Pool.
  */
-export function buildStructureMapIcon(parsed, doc, itemRecord, x, y, width, height, pack, onPoolReady) {
+export function buildStructureMapIcon(parsed, doc, itemRecord, x, y, width, height, pack, onPoolReady, facingRad) {
   const entry = ensureStructurePoolEntry(pack, doc, itemRecord, onPoolReady, MAIN_POOL_OPTS);
   if (!entry) {
     const wrap = document.createElementNS(SVG_NS, 'g');
@@ -1807,23 +1971,23 @@ export function buildStructureMapIcon(parsed, doc, itemRecord, x, y, width, heig
     bg.setAttribute('y', String(y + pad));
     bg.setAttribute('width', String(Math.max(8, width - pad * 2)));
     bg.setAttribute('height', String(Math.max(8, height - pad * 2)));
-    bg.setAttribute('rx', '3');
+    bg.setAttribute('rx', '0');
     bg.setAttribute('fill', swatch);
     bg.setAttribute('stroke', '#2a2010');
     bg.setAttribute('stroke-width', '2');
     wrap.appendChild(bg);
-    return wrap;
+    return wrapFacing(wrap, x, y, width, height, facingRad);
   }
-  return poolSpriteImage(entry, x, y, width, height);
+  return poolSpriteImage(entry, x, y, width, height, facingRad);
 }
 
 /**
  * Map / tool vehicle icon — Main Draw Pool.
  */
-export function buildVehicleMapIcon(parsed, doc, itemRecord, x, y, width, height, pack, onPoolReady) {
+export function buildVehicleMapIcon(parsed, doc, itemRecord, x, y, width, height, pack, onPoolReady, facingRad) {
   const entry = ensureVehiclePoolEntry(pack, itemRecord, doc, onPoolReady, MAIN_POOL_OPTS);
   if (!entry) return null;
-  return poolSpriteImage(entry, x, y, width, height);
+  return poolSpriteImage(entry, x, y, width, height, facingRad);
 }
 
 function tagPoolEntry(entry, meta) {
@@ -1890,7 +2054,7 @@ function schedulePoolBake(pool, key, onReady, bakeFn, bakeOpts) {
 }
 
 /** Single closed art group → pixel (Block / Shield / Vest piece alone). */
-/** Icon_Catalog groups use Icon_Red_* plate instead of SizeView. */
+/** Icon_Catalog groups use Icon_Red_* plate instead of SizeView / 1280×720 artboard. */
 function normalizeIconClone(clone) {
   if (!clone) return clone;
   clone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
@@ -1903,13 +2067,67 @@ function normalizeIconClone(clone) {
       break;
     }
   }
-  if (plate) {
-    const off = readTransformTranslate(plate.getAttribute('transform'));
-    clone.setAttribute(
-      'transform',
-      'matrix(1,0,0,1,' + -off.x + ',' + -off.y + ')'
-    );
+  const svg = document.createElementNS(SVG_NS, 'svg');
+  svg.setAttribute('width', '64');
+  svg.setAttribute('height', '64');
+  svg.style.cssText =
+    'position:fixed;left:-10000px;top:-10000px;opacity:0;pointer-events:none;overflow:hidden;';
+  document.body.appendChild(svg);
+  svg.appendChild(clone);
+  let cx = 0;
+  let cy = 0;
+  let side = 64;
+  try {
+    const target = plate || clone;
+    const bb = target.getBBox();
+    if (bb && (bb.width > 0 || bb.height > 0)) {
+      cx = bb.x + bb.width * 0.5;
+      cy = bb.y + bb.height * 0.5;
+      side = Math.max(bb.width, bb.height, 1);
+    } else if (plate) {
+      const off = readTransformTranslate(plate.getAttribute('transform'));
+      cx = off.x;
+      cy = off.y;
+    }
+  } catch (_) {
+    if (plate) {
+      const off = readTransformTranslate(plate.getAttribute('transform'));
+      cx = off.x;
+      cy = off.y;
+    }
   }
+  clone.setAttribute('transform', 'matrix(1,0,0,1,' + -cx + ',' + -cy + ')');
+  // Clip to the tight plate/content square so art never bleeds outside the icon box.
+  const clipId = 'iconClip_' + Math.abs((cx * 1000) | 0) + '_' + ((side * 10) | 0);
+  let defs = svg.querySelector('defs');
+  if (!defs) {
+    defs = document.createElementNS(SVG_NS, 'defs');
+    svg.insertBefore(defs, svg.firstChild);
+  }
+  const clip = document.createElementNS(SVG_NS, 'clipPath');
+  clip.setAttribute('id', clipId);
+  const rect = document.createElementNS(SVG_NS, 'rect');
+  const half = side * 0.5;
+  rect.setAttribute('x', String(-half));
+  rect.setAttribute('y', String(-half));
+  rect.setAttribute('width', String(side));
+  rect.setAttribute('height', String(side));
+  clip.appendChild(rect);
+  defs.appendChild(clip);
+  clone.setAttribute('clip-path', 'url(#' + clipId + ')');
+  // Stash metrics for measureMountedArt / raster when SizeView is absent.
+  clone.setAttribute('data-icon-cx', '0');
+  clone.setAttribute('data-icon-cy', '0');
+  clone.setAttribute('data-icon-side', String(side));
+  if (svg.contains(clone)) svg.removeChild(clone);
+  // Keep clipPath defs with the clone via a sibling defs? clip-path url needs defs in final SVG.
+  // Move defs onto clone as first child so raster mountPreviewSvg still resolves the clip.
+  if (defs && defs.childNodes.length) {
+    const keepDefs = document.createElementNS(SVG_NS, 'defs');
+    while (defs.firstChild) keepDefs.appendChild(defs.firstChild);
+    clone.insertBefore(keepDefs, clone.firstChild);
+  }
+  svg.remove();
   return clone;
 }
 
@@ -1982,7 +2200,9 @@ export function ensureStructurePoolEntry(pack, doc, itemRecord, onReady, opts) {
 
       if (block && blockParsed) {
 
-        pivots = pivotLocalOffsets(block, 'Pivot_turrent');
+        pivots = pivotMountLocals(block);
+
+        if (!pivots.length) pivots = pivotLocalOffsets(block, 'Pivot_turrent');
 
         if (!pivots.length) pivots = pivotLocalOffsets(block, 'Pivot_Turret');
 
@@ -2273,20 +2493,40 @@ export function composeVehicleLayerNodes(pack, record, doc) {
   if (!hull) return null;
 
   // Seat vs turret pivots are independent channels — do not share fallbacks.
-  const seat = pivotLocalOffset(hull, 'Pivot_Unit') || { x: 0, y: 0 };
-  let turrets = pivotLocalOffsets(hull, 'Pivot_turrent');
+  // Pivot_UnitDrive first; Pivot_Unit only if UnitDrive missing. Never invent {0,0}.
+  const seat = vehicleDriverSeatLocal(hull);
+  let turrets = pivotMountLocals(hull);
+  if (!turrets.length) turrets = pivotLocalOffsets(hull, 'Pivot_turrent');
   if (!turrets.length) turrets = pivotLocalOffsets(hull, 'Pivot_Turret');
   // No authored turret pivot → no gun layer (never drop a gun on the seat origin).
   const lightLayers = extractLightOverlay(hull);
+  const fp = itemFootprint(record);
+  const svCount = countSizeViewMarkers(hull);
   hideMeasures(hull);
 
-  const layers = [hull];
+  // Single SizeView + pack footprint W×H → scale hull (same contract as Block bake).
+  let scaleX = 1;
+  let scaleY = 1;
+  if (svCount <= 1 && (fp.w > 1 || fp.h > 1)) {
+    scaleX = fp.w;
+    scaleY = fp.h;
+    if (seat) {
+      seat.x *= scaleX;
+      seat.y *= scaleY;
+    }
+    turrets = turrets.map((p) => (p ? { x: p.x * scaleX, y: p.y * scaleY } : p));
+  }
+
+  const layers =
+    scaleX !== 1 || scaleY !== 1
+      ? [wrapScaledXY([hull], scaleX, scaleY, 0, 0)]
+      : [hull];
   const defsList = [vehicleParsed.querySelector('defs')];
 
   let skinId = '-';
   let wearKey = '-';
   const unitRecord = drivenId ? findDocUnitRecord(doc, drivenId) : null;
-  if (unitRecord) {
+  if (unitRecord && seat) {
     const parts = resolveUnitParts(unitRecord);
     skinId = unitComposeGroupId(unitRecord);
     const wear = resolveActiveWearSpec(doc, unitRecord);
@@ -2306,7 +2546,7 @@ export function composeVehicleLayerNodes(pack, record, doc) {
     if (unitParsed) {
       const unitNodes = modelHoldNodes(unitParsed, skinId, null, pack, wear, parts);
       if (unitNodes.length) {
-        // Driver only at Pivot_Unit.
+        // Driver only at Pivot_UnitDrive (fallback Pivot_Unit).
         layers.push(wrapTransformed(unitNodes, 1, seat.x, seat.y));
         defsList.push(unitParsed.querySelector('defs'));
         const wearDefs = extraDefsForUnitCompose(pack, null, wear);
@@ -2317,19 +2557,32 @@ export function composeVehicleLayerNodes(pack, record, doc) {
     }
   }
 
-  const weapon =
-    record && record.weaponId ? weaponRecordOf(doc, record.weaponId) : null;
-  const gunGroup = weapon ? resolveMountGunGroup(weapon) : '';
-  if (gunGroup && turrets.length) {
-    // Guns only at Pivot_turrent_* — after driver in layer order.
+  // Per-pivot weaponMounts[i]; legacy single weaponId seeds mount 0.
+  const mounts = Array.isArray(record.weaponMounts) ? record.weaponMounts : [];
+  const gunGroups = [];
+  if (turrets.length) {
     for (let t = 0; t < turrets.length; t++) {
+      const mount = mounts[t];
+      const wid =
+        (mount && mount.weaponId) ||
+        (t === 0 && record.weaponId ? record.weaponId : '') ||
+        '';
+      if (!wid) {
+        gunGroups.push('');
+        continue;
+      }
+      const weapon = weaponRecordOf(doc, wid);
+      const gunGroup = weapon ? resolveMountGunGroup(weapon) : '';
+      gunGroups.push(gunGroup || '');
+      if (!gunGroup) continue;
       const gun = cloneWeaponFromPack(pack, gunGroup);
-      if (!gun) break;
+      if (!gun) continue;
       layers.push(wrapTransformed([gun], 1, turrets[t].x, turrets[t].y));
+      const gunDefs = defsForArtGroup(pack, gunGroup);
+      if (gunDefs) defsList.push(gunDefs);
     }
-    const gunDefs = defsForArtGroup(pack, gunGroup);
-    if (gunDefs) defsList.push(gunDefs);
   }
+  const gunGroup = gunGroups.filter(Boolean).join('|') || '';
 
   for (let i = 0; i < lightLayers.length; i++) {
     layers.push(lightLayers[i]);
@@ -2344,7 +2597,7 @@ export function composeVehicleLayerNodes(pack, record, doc) {
     layers,
     defsList,
     vehicleParsed,
-    seatPivot: { x: seat.x, y: seat.y },
+    seatPivot: seat ? { x: seat.x, y: seat.y } : null,
     turretPivots: turrets.slice(),
   };
 }
@@ -2385,14 +2638,16 @@ export function ensureVehiclePoolEntry(pack, record, doc, onReady, opts) {
     async () => {
     const again = composeVehicleLayerNodes(pack, record, doc);
     if (!again || !again.layers.length) return null;
+    const fp = itemFootprint(record);
     const entry = await rasterNodesToEntry(again.vehicleParsed, again.layers, again.hullId, {
       extraDefs: again.defsList.filter(
         (d) => d && d !== again.vehicleParsed.querySelector('defs')
       ),
+      footprint: fp,
     });
     return tagPoolEntry(entry, {
-      footW: 1,
-      footH: 1,
+      footW: fp.w,
+      footH: fp.h,
       pivots: again.turretPivots || [],
       kind: 'vehicle',
     });
@@ -2440,7 +2695,7 @@ export function composeStructureLayers(parsed, doc, itemRecord, pack) {
 
   bg.setAttribute('height', String(64 * fp.h));
 
-  bg.setAttribute('rx', '3');
+  bg.setAttribute('rx', '0');
 
   bg.setAttribute('fill', swatch);
 
@@ -2472,7 +2727,9 @@ export function composeStructureLayers(parsed, doc, itemRecord, pack) {
 
     if (block && blockParsed) {
 
-      pivots = pivotLocalOffsets(block, 'Pivot_turrent');
+      pivots = pivotMountLocals(block);
+
+      if (!pivots.length) pivots = pivotLocalOffsets(block, 'Pivot_turrent');
 
       if (!pivots.length) pivots = pivotLocalOffsets(block, 'Pivot_Turret');
 
@@ -2729,6 +2986,23 @@ export function mountStructurePreviewSvg(pack, doc, itemRecord) {
  */
 
 
+/** Fit catalog thumbnail SVG viewBox to visible content (+paddingFrac). Map canvas SizeView untouched. */
+function fitThumbViewBox(svg, paddingFrac) {
+  if (!svg || !svg.isConnected) return;
+  let box = null;
+  try {
+    box = svg.getBBox();
+  } catch (_) {
+    box = null;
+  }
+  if (!box || !(box.width > 0) || !(box.height > 0)) return;
+  const pad = Math.max(box.width, box.height) * (paddingFrac != null ? paddingFrac : 0.12);
+  svg.setAttribute(
+    'viewBox',
+    box.x - pad + ' ' + (box.y - pad) + ' ' + (box.width + pad * 2) + ' ' + (box.height + pad * 2)
+  );
+}
+
 export function renderTemplateThumb(container, doc, pack, kind, templateId, onPoolReady) {
   if (!container) return;
   container.replaceChildren();
@@ -2738,7 +3012,7 @@ export function renderTemplateThumb(container, doc, pack, kind, templateId, onPo
   svg.setAttribute('width', '100%');
   svg.setAttribute('height', '100%');
   svg.setAttribute('preserveAspectRatio', 'xMidYMid meet');
-  svg.setAttribute('overflow', 'visible');
+  svg.setAttribute('overflow', 'hidden');
   svg.setAttribute('shape-rendering', 'crispEdges');
   const refresh = () => {
     if (onPoolReady) {
@@ -2781,6 +3055,11 @@ export function renderTemplateThumb(container, doc, pack, kind, templateId, onPo
     if (icon) svg.appendChild(icon);
   }
   container.appendChild(svg);
+  // Tight-fit after layout so equipped gear / mounts expand the frame.
+  requestAnimationFrame(() => {
+    fitThumbViewBox(svg, 0.12);
+    requestAnimationFrame(() => fitThumbViewBox(svg, 0.12));
+  });
 }
 
 export function artPoolKeyUnit(groupId, spec, wear, parts) {
@@ -2798,9 +3077,9 @@ export function artPoolKeyUnit(groupId, spec, wear, parts) {
         '/' +
         (parts.eyeArtId || '') +
         '/' +
-        (parts.bottomArtId || '') +
+        ((parts.bottomArtIds && parts.bottomArtIds.join('+')) || parts.bottomArtId || '') +
         '/' +
-        (parts.topArtId || '')
+        ((parts.topArtIds && parts.topArtIds.join('+')) || parts.topArtId || '')
       : '';
   // u3 = unit + ItemHold weapon + active loadout wear (vest/helmet/shield) (+ custom parts).
   return (
@@ -2902,8 +3181,10 @@ export function promoteSheetRecordToMainPool(pack, doc, sheetKey, record, onRead
 /**
  * Draw pool sprite as pixel rects (not <image>) so map viewBox zoom stays blocky.
  * Footprint-aware: one SizeView (cellSize) maps to width/footW world units.
+ * Bake frame may include pad/overflow cells — center that frame on the footprint box
+ * so SizeView origin matches ghostFrame / selection rect (no 1-cell drift).
  */
-export function poolSpriteImage(entry, x, y, width, height) {
+export function poolSpriteImage(entry, x, y, width, height, facingRad) {
   if (!entry) return null;
   const pixels = entry.pixels;
   const fw = entry.frameW | 0;
@@ -2913,12 +3194,13 @@ export function poolSpriteImage(entry, x, y, width, height) {
   const cell = entry.cellSize || ART_POOL_PIXEL;
   const footW = Math.max(1, entry.footW != null ? entry.footW | 0 : 1);
   const footH = Math.max(1, entry.footH != null ? entry.footH | 0 : 1);
+  // One SizeView cell maps across footprint; pad/overflow expands equally around it.
   const cellWorld = Math.min(width / footW, height / footH);
-  const scale = cellWorld / cell;
-  const drawW = fw * scale;
-  const drawH = fh * scale;
-  const ox = x + width / 2 - drawW / 2;
-  const oy = y + height / 2 - drawH / 2;
+  const useScale = cellWorld / Math.max(1, cell);
+  const frameCellsX = fw / Math.max(1, cell);
+  const frameCellsY = fh / Math.max(1, cell);
+  const ox = x - ((frameCellsX - footW) * 0.5) * cellWorld;
+  const oy = y - ((frameCellsY - footH) * 0.5) * cellWorld;
 
   const g = document.createElementNS(SVG_NS, 'g');
   g.setAttribute('class', 'map-art-pool');
@@ -2932,10 +3214,10 @@ export function poolSpriteImage(entry, x, y, width, height) {
     const flush = (endX) => {
       if (runX < 0) return;
       const rect = document.createElementNS(SVG_NS, 'rect');
-      rect.setAttribute('x', String(ox + runX * scale));
-      rect.setAttribute('y', String(oy + py * scale));
-      rect.setAttribute('width', String((endX - runX) * scale));
-      rect.setAttribute('height', String(scale));
+      rect.setAttribute('x', String(ox + runX * useScale));
+      rect.setAttribute('y', String(oy + py * useScale));
+      rect.setAttribute('width', String((endX - runX) * useScale));
+      rect.setAttribute('height', String(useScale));
       rect.setAttribute('fill', 'rgb(' + runR + ',' + runG + ',' + runB + ')');
       g.appendChild(rect);
       runX = -1;
@@ -2965,7 +3247,17 @@ export function poolSpriteImage(entry, x, y, width, height) {
     }
     flush(fw);
   }
-  return g.childNodes.length ? g : null;
+  if (!g.childNodes.length) return null;
+  if (facingRad == null || !Number.isFinite(Number(facingRad))) return g;
+  const face = Number(facingRad);
+  const wrap = document.createElementNS(SVG_NS, 'g');
+  const cx = x + width / 2;
+  const cy = y + height / 2;
+  // Math 0=+X; art authored +Y → visual = facingRad - π/2.
+  const deg = ((face - Math.PI / 2) * 180) / Math.PI;
+  wrap.setAttribute('transform', 'rotate(' + deg + ' ' + cx + ' ' + cy + ')');
+  wrap.appendChild(g);
+  return wrap;
 }
 
 /** HTML img for inspector Trail / settings preview — fills the preview box. */
@@ -2975,12 +3267,49 @@ export function mountPoolPreview(entry) {
   img.src = entry.dataUrl;
   img.alt = '';
   img.className = 'editor-pool-sprite';
-  img.style.width = '100%';
-  img.style.height = '100%';
-  img.style.objectFit = 'contain';
-  img.style.display = 'block';
-  img.style.margin = '0 auto';
+  img.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+  // Same stacking box as mount-aim-overlay (inset 0 / 100% / meet) so zoom never drifts.
+  img.style.cssText =
+    'position:absolute;inset:0;width:100%;height:100%;max-width:100%;max-height:100%;' +
+    'object-fit:contain;object-position:center;display:block;margin:0;' +
+    'image-rendering:pixelated;image-rendering:crisp-edges;';
   return img;
+}
+
+/** True when color is empty / white / known untinted authoring default. */
+export function isUntintedArtColor(color) {
+  const raw = color && String(color).trim().toLowerCase();
+  if (!raw || raw === '#' || raw === '#fff' || raw === '#ffffff') return true;
+  // Authoring defaults written by migrate — leave artwork untinted.
+  if (raw === '#c8c0b0' || raw === '#8a8a8a' || raw === '#6b9fbf') return true;
+  return false;
+}
+
+/** Apply record.color as a multiply tint overlay (preserves alpha/outlines). */
+export function applyArtColorTint(hostEl, color) {
+  if (!hostEl) return;
+  const prev = hostEl.querySelector('.editor-art-tint');
+  if (prev) prev.remove();
+  const raw = color && String(color).trim();
+  if (!raw || isUntintedArtColor(raw)) return;
+  const tint = document.createElement('div');
+  tint.className = 'editor-art-tint';
+  tint.style.cssText =
+    'position:absolute;inset:0;pointer-events:none;mix-blend-mode:multiply;opacity:0.55;background:' +
+    raw +
+    ';';
+  if (getComputedStyle(hostEl).position === 'static') hostEl.style.position = 'relative';
+  // Clip tint to the sprite box so outlines stay crisp against the preview chrome.
+  const sprite = hostEl.querySelector('img.editor-pool-sprite, svg');
+  if (sprite) {
+    tint.style.inset = 'auto';
+    tint.style.left = '0';
+    tint.style.top = '0';
+    tint.style.width = '100%';
+    tint.style.height = '100%';
+    tint.style.maskImage = 'none';
+  }
+  hostEl.appendChild(tint);
 }
 
 export function lookupUnitPoolEntry(pack, doc, unitRecord) {
@@ -3008,6 +3337,11 @@ function yieldPaint() {
  * Probe SizeView / SizeView_1..N inside a group.
  * @returns {{ union: object|null, oneSide: number, count: number }}
  */
+function isIconRedPlateId(id) {
+  const base = String(id || '').replace(/(_FL)+$/g, '');
+  return /^Icon_Red/i.test(base);
+}
+
 function probeSizeViews(measureRoot, host, svg) {
   let union = null;
   let oneSide = 0;
@@ -3016,7 +3350,7 @@ function probeSizeViews(measureRoot, host, svg) {
   const nodes = measureRoot.querySelectorAll('[id]');
   for (let i = 0; i < nodes.length; i++) {
     const id = nodes[i].getAttribute('id') || '';
-    if (!isSizeViewId(id)) continue;
+    if (!isSizeViewId(id) && !isIconRedPlateId(id)) continue;
     const box = boxInSpace(nodes[i], host, svg);
     if (!box || !(box.w > 0) || !(box.h > 0)) continue;
     count += 1;
@@ -3093,6 +3427,19 @@ function measureMountedArt(parsed, nodes, sizeViewGroupId, extraDefs, footprint)
 
   const content = boxInSpace(host, host, svg);
 
+  // Icon_* clones stash plate side after normalizeIconClone — never inherit 1280×720 artboard.
+  let iconSide = 0;
+  for (let i = 0; i < nodes.length; i++) {
+    const n = nodes[i];
+    if (!n || !n.getAttribute) continue;
+    const sideAttr = Number(n.getAttribute('data-icon-side'));
+    if (sideAttr > 0) {
+      iconSide = Math.max(iconSide, sideAttr);
+    }
+  }
+  const isIconMeasure =
+    iconSide > 0 || /^Icon_/i.test(String(sizeViewGroupId || ''));
+
   svg.remove();
 
 
@@ -3105,7 +3452,14 @@ function measureMountedArt(parsed, nodes, sizeViewGroupId, extraDefs, footprint)
 
   // cellSide = ONE SizeView (guns stay 1:1).
 
-  let cellSide = probe.oneSide > 0 ? probe.oneSide : fallbackSide;
+  let cellSide =
+    probe.oneSide > 0
+      ? probe.oneSide
+      : isIconMeasure && content && content.w > 0
+        ? Math.max(content.w, content.h, iconSide || 1)
+        : iconSide > 0
+          ? iconSide
+          : fallbackSide;
 
   let footCell = probe.union;
 
@@ -3149,7 +3503,15 @@ function measureMountedArt(parsed, nodes, sizeViewGroupId, extraDefs, footprint)
 
     cy = content.y + content.h / 2;
 
-    if (footprint) {
+    if (isIconMeasure) {
+      // Icons are already centered by normalizeIconClone — keep a tight square frame.
+      footCell = {
+        x: cx - cellSide / 2,
+        y: cy - cellSide / 2,
+        w: cellSide,
+        h: cellSide,
+      };
+    } else if (footprint) {
 
       footCell = expandCellForFootprint(
 
@@ -3173,7 +3535,8 @@ function measureMountedArt(parsed, nodes, sizeViewGroupId, extraDefs, footprint)
 
 
 
-  // Frame may be rectangular (fabric footprint); bake uses max side as square pad.
+  // Frame = SizeView footprint square; overflow expands symmetrically in whole cells
+  // so Art bake + mount-aim overlay share one world viewBox (1 cell = cellSide).
 
   let frameSide = cellSide;
 
@@ -3183,7 +3546,7 @@ function measureMountedArt(parsed, nodes, sizeViewGroupId, extraDefs, footprint)
 
   }
 
-  if (content && content.w > 0 && content.h > 0) {
+  if (!isIconMeasure && content && content.w > 0 && content.h > 0) {
 
     const left = cx - content.x;
 
@@ -3199,7 +3562,20 @@ function measureMountedArt(parsed, nodes, sizeViewGroupId, extraDefs, footprint)
 
   }
 
-  frameSide += Math.max(2, cellSide * 0.04);
+  if (cellSide > 0) {
+    frameSide = Math.ceil(frameSide / cellSide) * cellSide;
+  }
+
+  // Preview grid uses footprint + 1-cell pad ring — bake must cover that span too.
+  if (!isIconMeasure && footprint && cellSide > 0) {
+    const fw = Math.max(1, (footprint.w != null ? footprint.w : 1) | 0);
+    const fh = Math.max(1, (footprint.h != null ? footprint.h : 1) | 0);
+    const minCells = Math.max(fw, fh) + 2;
+    frameSide = Math.max(frameSide, minCells * cellSide);
+  } else if (isIconMeasure && cellSide > 0) {
+    // Tiny plate pad — still keep whole cells.
+    frameSide = Math.max(frameSide, cellSide);
+  }
 
 
 
@@ -3257,7 +3633,15 @@ async function rasterNodesToEntry(parsed, nodes, sizeViewGroupId, opts) {
   svg.setAttribute('shape-rendering', 'crispEdges');
 
   const xml = new XMLSerializer().serializeToString(svg);
-  return rasterSvgXmlToEntry(xml, framePx);
+  const entry = await rasterSvgXmlToEntry(xml, framePx);
+  if (entry) {
+    entry.viewBox = viewBox;
+    entry.cx = metrics.cx;
+    entry.cy = metrics.cy;
+    entry.frameSide = metrics.frameSide;
+    entry.cellSide = metrics.cellSide;
+  }
+  return entry;
 }
 
 function packSheetMap(pack, key) {
@@ -3281,7 +3665,7 @@ function collectWeaponGroups(pack) {
     if (weapons[wids[i]] && weapons[wids[i]].pending) continue;
     add(shownWeaponModel(weapons[wids[i]]));
   }
-  if (!out.length) add('Weapon_Colt_1911');
+  // No Weapon_Colt_1911 invent when pack has no weapon art yet.
   return out;
 }
 

@@ -1,16 +1,16 @@
 /* Menu shell mock — XP bevel + Cold War crimson (sharp corners only) */
 
 :root {
-  --shell-bg: #000000;
-  --shell-ink: #f2e6e4;
-  --shell-ink-dim: #c89690;
-  --shell-crimson: #9e221e;
-  --shell-crimson-hi: #c93b32;
+  --shell-bg: var(--ui-bg-base, #0a0d10);
+  --shell-ink: var(--ui-text, #f0e6d6);
+  --shell-ink-dim: var(--ui-text-muted, #9aa3ad);
+  --shell-crimson: var(--ui-accent, #ff2f14);
+  --shell-crimson-hi: #ff4a33;
   --shell-crimson-lo: #5a1111;
   --shell-oxblood: #7a1818;
-  --shell-shadow: #330808;
-  --shell-slate: #14181d;
-  --shell-slate-2: #22262c;
+  --shell-shadow: var(--ui-bevel-dark, #050607);
+  --shell-slate: var(--ui-bg-panel, #121519);
+  --shell-slate-2: var(--ui-bg-tray, #161a1f);
   --shell-dust: #d8b0aa;
   --shell-gold: #d4a017;
   --shell-gold-hi: #f5d061;
@@ -21,7 +21,7 @@
   --shell-grey: #5a5a5a;
   --shell-grey-hi: #8a8a8a;
   --shell-grey-lo: #2a2a2a;
-  --shell-line: #c82820;
+  --shell-line: var(--ui-accent, #ff2f14);
 }
 
 .menu-shell {

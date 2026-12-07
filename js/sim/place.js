@@ -47,6 +47,7 @@ import {
 } from './block.js';
 import {
   getPlayerUnit,
+  resolvePriorityScore,
   resolveUnitInventory,
 } from './unit.js';
 
@@ -336,7 +337,14 @@ export function createPlacedBlock(match, itemId, gx, gy, blockDef, opts = {}) {
     factoryBusy: false,
     factorySourceId: null,
     color: blockDef.color,
-    priorityScore: clampPriorityScore(blockDef.priorityScore),
+    priorityScore: resolvePriorityScore(blockDef) || clampPriorityScore(blockDef.priorityScore),
+    priorityEnum: blockDef.priorityEnum || 'NONE',
+    /** Skill ids (Generate / Produce / combat). Legacy Gen/Factory flags still mirrored. */
+    skills: Array.isArray(blockDef.skills)
+      ? blockDef.skills.slice()
+      : blockDef.skillId
+        ? [blockDef.skillId]
+        : [],
     team,
     pierceCost: typeof blockDef.pierceCost === 'number' ? blockDef.pierceCost : 1,
     collisionLayer: deriveCollisionLayer({

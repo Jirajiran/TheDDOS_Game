@@ -14,7 +14,8 @@ import {
   ensureSkillRecord,
 } from './defaultMapFactory.js';
 import { appendWeaponMountSection } from './weaponMountForm.js';
-import { FIRE_SYNC } from './weaponMounts.js';
+import { FIRE_SYNC, normalizeWeaponMounts } from './weaponMounts.js';
+import { countTurretPivots } from './unitArt.js';
 
 function humanizeArtLabel(raw) {
   const s = String(raw || '')
@@ -31,7 +32,6 @@ function defaultRecordLabel(record, category) {
   return (record && record.id) || category || '';
 }
 
-const DEFAULT_WEAPON_GROUP = 'Weapon_Colt_1911';
 const HOLD_STYLES = ['hold_Gun', 'hold_Gun_2'];
 
 export const WEAPON_TYPES = [
@@ -64,36 +64,28 @@ export function weaponArtGroups() {
     seen[group] = true;
     groups.push(group);
   }
-  if (!seen[DEFAULT_WEAPON_GROUP]) groups.unshift(DEFAULT_WEAPON_GROUP);
   return groups;
 }
 
 export function shownWeaponModel(record) {
-  if (record && typeof record.artId === 'string' && record.artId) return record.artId;
-  if (record && typeof record.model === 'string' && record.model) return record.model;
-  const spec = weaponArtSpec(record && record.id);
-  if (spec && spec.group) return spec.group;
+  if (record && typeof record.artId === 'string' && record.artId.trim()) {
+    return record.artId.trim();
+  }
+  if (record && typeof record.model === 'string' && record.model.trim()) {
+    return record.model.trim();
+  }
+  // No silent cosmetics / Colt invent — empty until user picks artId.
   return null;
 }
 
-/** Write cosmetics/default into artId / iconId once so form fields are source of truth. */
+/** Mirror artId ↔ model only; never invent art/icon from cosmetics hardcodes. */
 export function ensureWeaponArtId(record) {
   if (!record) return;
-  const fromCosmetics = weaponArtSpec(record.id);
-  if (typeof record.artId === 'string' && record.artId) {
+  if (typeof record.artId === 'string' && record.artId.trim()) {
+    record.model = record.artId.trim();
+  } else if (typeof record.model === 'string' && record.model.trim()) {
+    record.artId = record.model.trim();
     record.model = record.artId;
-  } else {
-    const fromModel =
-      typeof record.model === 'string' && record.model ? record.model : '';
-    const group = fromModel || (fromCosmetics && fromCosmetics.group) || '';
-    if (group) {
-      record.artId = group;
-      record.model = group;
-    }
-  }
-  if (!(typeof record.iconId === 'string' && record.iconId.trim())) {
-    const icon = (fromCosmetics && fromCosmetics.icon) || '';
-    if (icon) record.iconId = icon;
   }
 }
 
@@ -120,10 +112,10 @@ const WEAPON_IDENTITY = [
   'id',
   'label',
   'color',
+  'bulletColor',
   'artId',
   'iconId',
   'bulletArtId',
-  'previewHost',
 ];
 const WEAPON_IDENTITY_TURRET = WEAPON_IDENTITY.concat(['shotFrameArtId']);
 const WEAPON_BALLISTICS = [
@@ -148,15 +140,15 @@ const PLACE_FLAGS = [
 ];
 
 const PLACEABLE_CORE = [
-  'id', 'label', 'color', 'typeId', 'maxStack', 'maxHp', 'armorType', 'priorityScore',
-  'skillId', 'pierceCost', 'footprint', 'artId',
+  'id', 'label', 'color', 'artId', 'iconId', 'typeId', 'maxStack', 'maxHp', 'armorType',
+  'priorityScore', 'priorityEnum', 'skills', 'pierceCost', 'footprint',
 ];
 
 const TURRET_RECORD = PLACEABLE_CORE.concat([
   'weaponId', 'detectRadius', 'infiniteAmmo', 'fireSyncMode',
 ]);
 
-const WEAR_CORE = ['id', 'label', 'color', 'maxStack', 'artId', 'markerColor'];
+const WEAR_CORE = ['id', 'label', 'color', 'maxStack', 'artId', 'iconId', 'markerColor'];
 const VEST_HELMET_FIELDS = WEAR_CORE.concat(['damageReduction', 'armorType']);
 const SHIELD_FIELDS = WEAR_CORE.concat([
   'shieldMaxHp', 'shieldRadius', 'shieldOffset', 'shieldPierceCost',
@@ -175,19 +167,19 @@ const ITEM_FIELDS = {
     'weaponId', 'detectRadius', 'infiniteAmmo', 'fireSyncMode', 'generatorList',
   ]),
   Weapon: ['id', 'label', 'color', 'weaponId', 'iconId', 'maxStack'],
-  Resource: ['id', 'label', 'color', 'maxStack'],
-  Tool: ['id', 'label', 'color', 'toolTier', 'maxStack', 'harvestDamage', 'structureDamage', 'repairAmount', 'meleeRole', 'activeDurationSec', 'cooldownSec'],
+  Resource: ['id', 'label', 'color', 'artId', 'iconId', 'maxStack'],
+  Tool: ['id', 'label', 'color', 'artId', 'iconId', 'toolTier', 'maxStack', 'harvestDamage', 'structureDamage', 'repairAmount', 'meleeRole', 'activeDurationSec', 'cooldownSec'],
   Vest: VEST_HELMET_FIELDS.slice(),
   Helmet: VEST_HELMET_FIELDS.slice(),
   Shield: SHIELD_FIELDS.slice(),
   'Shield Energy': SHIELD_FIELDS.slice(),
   /** Authoring surface: art only — tier/slots stay in data, not nested form fields. */
-  Backpack: ['artId'],
+  Backpack: ['artId', 'iconId'],
   /** Vehicle mirrors unit armor contract: maxHp + armorType + resistPercent (panel). */
   Vehicle: [
-    'id', 'label', 'color', 'artId', 'maxHp', 'armorType', 'speed', 'speedBase',
-    'speedMax', 'accel', 'brake', 'turnRateRadPerSec', 'weaponId',
-    'detectRadius', 'infiniteAmmo', 'fireSyncMode',
+    'id', 'label', 'color', 'artId', 'iconId', 'maxHp', 'armorType', 'speed', 'speedBase',
+    'speedMax', 'accel', 'brake', 'turnRateRadPerSec', 'weaponId', 'skills',
+    'detectRadius', 'infiniteAmmo', 'fireSyncMode', 'priorityScore', 'priorityEnum',
     'mobilityHpRatio', 'mobilityRepairChance', 'brokenClearSec',
     'ramSpeedMin', 'ramDamage', 'driverProtection', 'startUnitDriven',
   ],
@@ -195,17 +187,29 @@ const ITEM_FIELDS = {
 
 export const GENERATOR_OUTPUT_CAP = 3;
 
+/** Schema defaults for placeable drafts — replace scattered magic numbers (C3). */
+export const ITEM_SCHEMA_DEFAULTS = Object.freeze({
+  maxHp: 100,
+  maxHpVehicle: 400,
+  detectRadius: 256,
+  detectRadiusVehicle: 420,
+  priorityScore: 5,
+  priorityEnum: 'NONE',
+});
+
 const EFFECT = {
   MELEE_SWING: { damage: 18, hitUnits: true, hitBlocks: true, vfxSize: 54, color: '#e8dcc0' },
   TAUNT_PULSE: { radius: 288, durationSec: 5 },
   SPEED_BOOST: { speedMult: 1.35 },
   SHIELD_OVERCHARGE: { shieldBonus: 60 },
   HEAL_SELF: { amount: 5 },
+  GENERATE_RESOURCE: { itemId: '', amount: 1, intervalSec: 30 },
+  PRODUCE_UNIT: { unitId: '', amount: 1, intervalSec: 45, cost: [] },
 };
 
 const SKILL_HEAD = ['id', 'label', 'artId', 'castTimeSec', 'activeDurationSec', 'cooldownSec'];
 const SKILL_TARGET_TYPES = ['Self', 'Ally', 'Enemy', 'Point / Area'];
-const SKILL_EFFECT_TYPES = ['Heal', 'Damage', 'Buff', 'Spawn'];
+const SKILL_EFFECT_TYPES = ['Heal', 'Damage', 'Buff', 'Spawn', 'Generate', 'Produce'];
 
 function categorySelect(label, items, value, onChange) {
   const select = document.createElement('select');
@@ -221,10 +225,14 @@ function categorySelect(label, items, value, onChange) {
     }
     select.appendChild(option);
   }
-  select.value = value;
+  select.value = value != null ? value : '';
   select.addEventListener('change', () => onChange(select.value));
   const wrap = document.createElement('label');
-  wrap.textContent = label;
+  wrap.className = 'is-short';
+  const title = document.createElement('span');
+  title.className = 'editor-field-label';
+  title.textContent = label;
+  wrap.appendChild(title);
   wrap.appendChild(select);
   return wrap;
 }
@@ -267,7 +275,7 @@ function applyWeapon(record, category) {
     maxDistancePath: 1,
     reloadSec: 1.4,
     infiniteAmmo: category === 'Lazer',
-    ammoTypeId: category === 'Lazer' ? null : 'Ammo_5_56',
+    ammoTypeId: null,
     targetFaction: 'ENEMY',
     damageType: category === 'Lazer' ? 'Lazer' : 'Bullet',
     reloadType: reloadTypeForCategory(category),
@@ -283,9 +291,13 @@ function applyWeapon(record, category) {
     artId: '',
     iconId: '',
     bulletArtId: '',
+    bulletColor: '#ffe08a',
     shotFrameArtId: '',
     previewHost: 'unit',
   });
+  if (typeof record.bulletColor !== 'string' || !record.bulletColor) {
+    record.bulletColor = '#ffe08a';
+  }
   ensureWeaponArtId(record);
   if (!record.label || record.label === record.id) {
     record.label = defaultRecordLabel(record, category);
@@ -411,27 +423,32 @@ function applyItem(record, category) {
   } else if (category !== 'Ammo') {
     record.kind = category.toUpperCase();
   }
-  const defaultArt = artIdsForCategory(category, record)[0] || '';
   ensure(record, fields || ITEM_FIELDS.Block, {
     label: '',
     color: '#8a8a8a',
     typeId: category === 'Ammo' ? 'RESOURCE' : category.toUpperCase(),
     maxStack: category === 'Resource' || category === 'Ammo' ? 64 : 1,
-    maxHp: category === 'Vehicle' ? 400 : 100,
+    maxHp:
+      category === 'Vehicle'
+        ? ITEM_SCHEMA_DEFAULTS.maxHpVehicle
+        : ITEM_SCHEMA_DEFAULTS.maxHp,
     armorType: 'DEFAULT',
-    skillId: '',
+    skills: [],
     pierceCost: 1,
     walkSolid: true,
     projectileSolid: true,
     allowProjectilePass: false,
     canToggle: category === 'Door',
     blocksProjectiles: true,
-    weaponId: category === 'Vehicle' ? 'AK47' : '',
+    weaponId: '',
     weaponMounts: [],
     fireSyncMode: 'simultaneous',
-    detectRadius: category === 'Vehicle' ? 420 : 256,
+    detectRadius:
+      category === 'Vehicle'
+        ? ITEM_SCHEMA_DEFAULTS.detectRadiusVehicle
+        : ITEM_SCHEMA_DEFAULTS.detectRadius,
     infiniteAmmo: false,
-    priorityScore: 5,
+    priorityScore: ITEM_SCHEMA_DEFAULTS.priorityScore,
     healFriendly: true,
     healRadius: 160,
     healPerSec: 8,
@@ -452,7 +469,8 @@ function applyItem(record, category) {
     cooldownSec: 0.2,
     damageReduction: category === 'Helmet' ? 0.1 : 0.2,
     markerColor: '#7a9ab0',
-    artId: defaultArt,
+    // Empty until user picks — no Vehicle_ArmorCar / first-catalog invent.
+    artId: '',
     iconId: '',
     speed: 220,
     turnRateRadPerSec: 2.4,
@@ -476,10 +494,10 @@ function applyItem(record, category) {
     backpackBonusSlots: 2,
   });
   if (category === 'Vehicle') {
-    if (!record.artId) record.artId = 'Vehicle_ArmorCar';
-    record.modelId = modelIdFromVehicleArt(record.artId);
+    syncVehicleModelFromArt(record);
+    // Mount length finalized in draft Apply once pack is available; keep array ready.
+    if (!Array.isArray(record.weaponMounts)) record.weaponMounts = [];
   }
-  if (wear && !record.artId) record.artId = defaultArt;
   if (!record.label || record.label === record.id) {
     record.label = defaultRecordLabel(record, category);
   }
@@ -523,12 +541,60 @@ function deleteButton(ctx, id) {
   button.textContent = 'Delete';
   button.addEventListener('click', async () => {
     const yes = ctx.confirm
-      ? await ctx.confirm('Delete ' + id + '? This id and its side tab will be removed.')
+      ? await ctx.confirm('Delete ' + id + '? This id and its side tab will be removed.', {
+          title: 'Delete',
+          variant: 'danger',
+          okLabel: 'Delete',
+          cancelLabel: 'Cancel',
+        })
       : false;
     if (!yes) return;
     if (ctx.remove) ctx.remove(id);
   });
   return button;
+}
+
+function duplicateButton(ctx, record, selectedKey) {
+  const button = document.createElement('button');
+  button.type = 'button';
+  button.className = 'is-duplicate-record';
+  button.textContent = 'Duplicate';
+  button.title = 'Duplicate this record with a new id';
+  button.addEventListener('click', () => {
+    if (!ctx || !record || !ctx.duplicateRecord) return;
+    ctx.duplicateRecord(record, selectedKey);
+  });
+  return button;
+}
+
+function recordActionRow(ctx, record, selectedKey) {
+  const row = document.createElement('div');
+  row.className = 'editor-btn-row editor-settings-actions is-full-row';
+  row.appendChild(duplicateButton(ctx, record, selectedKey));
+  row.appendChild(deleteButton(ctx, record && record.id));
+  return row;
+}
+
+/** Kind badge + Duplicate/Delete at the top of Settings (A13). */
+export function prependSettingsHeader(body, kindLabel, ctx, record, selectedKey) {
+  const head = document.createElement('div');
+  head.className = 'editor-settings-head is-full-row';
+  const kind = document.createElement('span');
+  kind.className = 'editor-settings-kind';
+  kind.textContent = kindLabel || 'Record';
+  head.appendChild(kind);
+  if (record && record.id) {
+    const id = document.createElement('span');
+    id.className = 'editor-settings-id';
+    id.textContent = record.id;
+    head.appendChild(id);
+  }
+  const actions = document.createElement('div');
+  actions.className = 'editor-settings-actions';
+  actions.appendChild(duplicateButton(ctx, record, selectedKey));
+  actions.appendChild(deleteButton(ctx, record && record.id));
+  head.appendChild(actions);
+  body.appendChild(head);
 }
 
 export function finishDraft(key, record) {
@@ -585,34 +651,31 @@ function renderDraft(body, key, record, ctx) {
     } else {
       kindNote(body, category);
     }
-    // Base / Turret: pick artId before Apply (pivot layout lives on the art).
-    if (category === 'Base' || category === 'Turret') {
+    // Base / Turret / Vehicle: pick artId before Apply (pivot layout lives on the art).
+    if (category === 'Base' || category === 'Turret' || category === 'Vehicle') {
       const artIds = artIdsForCategory(category, record);
       const note = document.createElement('p');
       note.className = 'editor-note';
       note.textContent =
-        category === 'Base'
-          ? 'Art Id required — Base art has 4× Pivot_turrent for weapon snap.'
-          : 'Art Id required — Turret art has 1× Pivot_turrent for weapon snap.';
+        category === 'Vehicle'
+          ? 'Art Id required before Apply — detects Pivot_Turret_* / Pivot_turrent and Pivot_UnitDrive for mounts & seat.'
+          : category === 'Base'
+            ? 'Art Id required before Apply — Base art pivots (Pivot_turrent) for weapon snap.'
+            : 'Art Id required before Apply — Turret art pivots (Pivot_turrent) for weapon snap.';
       body.appendChild(note);
-      const preferred =
-        category === 'Base'
-          ? 'Block_Base'
-          : category === 'Turret'
-            ? 'Block_Turrent_1'
-            : '';
+      const artChoices = [{ value: '', label: '(pick art…)' }].concat(
+        artIds.map((id) => ({ value: id, label: id }))
+      );
       const artValue =
-        record.artId && artIds.indexOf(record.artId) >= 0
-          ? record.artId
-          : artIds.indexOf(preferred) >= 0
-            ? preferred
-            : artIds[0] || '';
-      if (artValue && !record.artId) record.artId = artValue;
-      body.appendChild(categorySelect('Art Id', artIds, record.artId || artValue, (next) => {
-        record.artId = next;
-        if (ctx.trailPreview) ctx.trailPreview('artGroup', next);
-        if (ctx.touch) ctx.touch(false);
-      }));
+        record.artId && artIds.indexOf(record.artId) >= 0 ? record.artId : '';
+      if (!artValue) record.artId = '';
+      body.appendChild(
+        categorySelect('Art Id', artChoices, artValue, (next) => {
+          record.artId = next || '';
+          if (next && ctx.trailPreview) ctx.trailPreview('artGroup', next);
+          if (ctx.touch) ctx.touch(false);
+        })
+      );
     }
   } else {
     const names = Object.keys(EFFECT);
@@ -626,7 +689,9 @@ function renderDraft(body, key, record, ctx) {
   apply.addEventListener('click', () => {
     if (
       key === 'itemId' &&
-      (record.pendingCategory === 'Base' || record.pendingCategory === 'Turret') &&
+      (record.pendingCategory === 'Base' ||
+        record.pendingCategory === 'Turret' ||
+        record.pendingCategory === 'Vehicle') &&
       !(record.artId && String(record.artId).trim())
     ) {
       if (ctx.setFieldHelp) {
@@ -636,24 +701,54 @@ function renderDraft(body, key, record, ctx) {
       }
       return;
     }
+    const draftCat = record.pendingCategory;
     finishDraft(key, record);
+    // Vehicle / Base / Turret: Art Id → pivot detect → weaponMounts before first Settings paint.
+    if (
+      key === 'itemId' &&
+      (draftCat === 'Vehicle' ||
+        draftCat === 'Base' ||
+        draftCat === 'Turret' ||
+        record.kind === 'VEHICLE' ||
+        record.isVehicle ||
+        record.isTurret ||
+        record.isDefeatCondition)
+    ) {
+      if (draftCat === 'Vehicle' || record.kind === 'VEHICLE' || record.isVehicle) {
+        syncVehicleModelFromArt(record);
+      }
+      const pack = ctx.getPack ? ctx.getPack() : null;
+      normalizeWeaponMounts(record, countTurretPivots(pack, record.artId || ''));
+    }
     // Draft → Main Draw: bake/promote only this record (not theme-wide).
     if (ctx.promoteArt) ctx.promoteArt(key, record);
     if (ctx.afterApply) ctx.afterApply(record);
     else ctx.touch(true);
   });
   body.appendChild(apply);
-  body.appendChild(deleteButton(ctx, record.id));
+  body.appendChild(recordActionRow(ctx, record, key));
+}
+
+function resolveDamageTypes(ctx) {
+  if (Array.isArray(ctx && ctx.damageTypes) && ctx.damageTypes.length) {
+    return ctx.damageTypes.slice();
+  }
+  const doc = ctx && typeof ctx.getDoc === 'function' ? ctx.getDoc() : null;
+  const rulesTypes = doc && doc.rules && Array.isArray(doc.rules.damageTypes) ? doc.rules.damageTypes : null;
+  if (rulesTypes && rulesTypes.length) return rulesTypes.slice();
+  const matrix = doc && doc.damageMatrix && doc.damageMatrix.matrix;
+  if (matrix && typeof matrix === 'object' && !Array.isArray(matrix)) {
+    const keys = Object.keys(matrix);
+    if (keys.length) return keys;
+  }
+  return [];
 }
 
 /**
- * Resist % column (DEFAULT / BULLET / …). Used inside the modal only —
- * Settings just opens the panel (no duplicate inline fields).
+ * Resist % column — types come from doc damage matrix / rules (never a hardcoded set).
  */
 function renderResistPercentColumn(parent, record, ctx) {
-  const damageTypes = Array.isArray(ctx.damageTypes) && ctx.damageTypes.length
-    ? ctx.damageTypes
-    : ['DEFAULT', 'BULLET', 'EXPLOSION', 'LAZER'];
+  const damageTypes = resolveDamageTypes(ctx);
   if (!record.resistPercent || typeof record.resistPercent !== 'object' || Array.isArray(record.resistPercent)) {
     record.resistPercent = {};
   }
@@ -663,17 +758,33 @@ function renderResistPercentColumn(parent, record, ctx) {
 
   const col = document.createElement('div');
   col.className = 'editor-resist-column';
+  if (!damageTypes.length) {
+    const note = document.createElement('p');
+    note.className = 'editor-note';
+    note.textContent = 'No damage types defined yet — add them under Rules.';
+    col.appendChild(note);
+    parent.appendChild(col);
+    return;
+  }
   for (let i = 0; i < damageTypes.length; i++) {
     const typeName = damageTypes[i];
     const cell = document.createElement('label');
-    cell.className = 'editor-resist-cell';
+    cell.className = 'editor-resist-cell is-short';
     cell.textContent = typeName + ' %';
     const input = document.createElement('input');
     input.type = 'number';
-    input.step = 'any';
-    input.value = String(record.resistPercent[typeName] || 0);
+    input.min = '0';
+    input.max = '100';
+    input.step = '1';
+    input.value = String(
+      Math.max(0, Math.min(100, Number(record.resistPercent[typeName]) || 0))
+    );
     input.addEventListener('change', () => {
-      record.resistPercent[typeName] = Number(input.value) || 0;
+      let n = Number(input.value);
+      if (!isFinite(n)) n = 0;
+      n = Math.max(0, Math.min(100, n));
+      input.value = String(n);
+      record.resistPercent[typeName] = n;
       ctx.touch(false);
     });
     cell.appendChild(input);
@@ -715,20 +826,73 @@ function openItemResistModal(record, ctx, damageTypes) {
   if (close) close.onclick = restore;
 }
 
-/** Settings: open Resist panel only — no inline duplicate fields. */
+/** Settings: Objects = inline collapsible; otherwise modal. */
 function renderResistOpenButton(parent, record, ctx) {
   if (!record.resistPercent || typeof record.resistPercent !== 'object') {
-    record.resistPercent = { DEFAULT: 0, BULLET: 0, EXPLOSION: 0, LAZER: 0 };
+    record.resistPercent = {};
   }
-  const damageTypes = Array.isArray(ctx.damageTypes) && ctx.damageTypes.length
-    ? ctx.damageTypes
-    : ['DEFAULT', 'BULLET', 'EXPLOSION', 'LAZER'];
+  const damageTypes = resolveDamageTypes(ctx);
+  for (let i = 0; i < damageTypes.length; i++) {
+    if (record.resistPercent[damageTypes[i]] == null) record.resistPercent[damageTypes[i]] = 0;
+  }
+  // Engageable placeables: always inline Defense grid (5-section layout).
+  if (ctx && (ctx.inlinePanels || ctx.engageLayout)) {
+    renderResistPercentColumn(parent, record, ctx);
+    return;
+  }
   const openBtn = document.createElement('button');
   openBtn.type = 'button';
   openBtn.textContent = 'Edit Resist %';
   openBtn.title = 'Open Resist % panel';
   openBtn.addEventListener('click', () => openItemResistModal(record, ctx, damageTypes));
   parent.appendChild(openBtn);
+}
+
+/** Units / Block / Turret / Vehicle share the same Settings section spine. */
+export function isEngageableEntityCategory(category) {
+  return (
+    category === 'Block' ||
+    category === 'Turret' ||
+    category === 'Vehicle' ||
+    category === 'Base' ||
+    category === 'Door' ||
+    category === 'Generator' ||
+    category === 'Factory'
+  );
+}
+
+function placeableShowsCombat(record, category) {
+  if (category === 'Turret' || category === 'Vehicle' || category === 'Base') return true;
+  if (!record) return false;
+  if (record.isTurret || record.isDefeatCondition || record.isFactory) return true;
+  if (record.weaponId) return true;
+  if (Array.isArray(record.weaponMounts)) {
+    for (let i = 0; i < record.weaponMounts.length; i++) {
+      if (record.weaponMounts[i] && record.weaponMounts[i].weaponId) return true;
+    }
+  }
+  if (Number(record.detectRadius) > 0) return true;
+  return false;
+}
+
+function ensurePlaceableDrops(record) {
+  if (!record) return;
+  if (!Array.isArray(record.drops)) {
+    if (Array.isArray(record.loot)) record.drops = record.loot.slice();
+    else record.drops = [];
+  }
+  // Soft-migrate legacy single drop into drops[].
+  if (
+    !record.drops.length &&
+    record.dropItemId
+  ) {
+    record.drops.push({
+      itemId: record.dropItemId,
+      min: Math.max(1, record.dropCount | 0 || 1),
+      max: Math.max(1, record.dropCount | 0 || 1),
+      chance: 1,
+    });
+  }
 }
 
 function renderArmorExtra(parent, record, ctx) {
@@ -746,30 +910,25 @@ function renderArmorExtra(parent, record, ctx) {
   parent.appendChild(bonus);
 }
 
-function renderBlockSkill(parent, record, ctx) {
-  const names = ctx.choices ? ctx.choices('skills', record.skillId || '') : [];
-  const select = document.createElement('select');
-  const blank = document.createElement('option');
-  blank.value = '';
-  blank.textContent = '(none)';
-  select.appendChild(blank);
-  for (let i = 0; i < names.length; i++) {
-    if (!names[i]) continue;
-    const option = document.createElement('option');
-    option.value = names[i];
-    option.textContent = names[i];
-    select.appendChild(option);
+/** Multi-skill list for Turret / Block / Base / Vehicle (matches Units). */
+function migratePlaceableSkills(record) {
+  if (!record) return;
+  if (!Array.isArray(record.skills)) {
+    if (record.skillId) record.skills = [String(record.skillId)];
+    else if (Array.isArray(record.activeSkills)) record.skills = record.activeSkills.slice();
+    else record.skills = [];
   }
-  select.value = record.skillId && names.indexOf(record.skillId) >= 0 ? record.skillId : '';
-  select.addEventListener('change', () => {
-    record.skillId = select.value;
-    if (!record.skillId) delete record.skillId;
-    ctx.touch(false);
-  });
-  const wrap = document.createElement('label');
-  wrap.textContent = 'Skill';
-  wrap.appendChild(select);
-  parent.appendChild(wrap);
+  if (record.skillId) delete record.skillId;
+  if (record.activeSkills) delete record.activeSkills;
+}
+
+function renderPlaceableSkills(parent, record, ctx) {
+  migratePlaceableSkills(record);
+  renderRecord(parent, record, record, Object.assign({}, ctx, {
+    only: ['skills'],
+    // Section title lives outside; keep empty list compact (header + Add only).
+    fieldOpts: { skills: { hideTitle: true } },
+  }));
 }
 
 function syncVehicleModelFromArt(record) {
@@ -801,8 +960,9 @@ export function migrateItemRecord(record) {
     kind === 'Helmet'
   ) {
     if (!record.resistPercent || typeof record.resistPercent !== 'object') {
-      record.resistPercent = { DEFAULT: 0, BULLET: 0, EXPLOSION: 0, LAZER: 0 };
+      record.resistPercent = {};
     }
+    migratePlaceableSkills(record);
   }
   if (kind === 'Vehicle') {
     if (record.turnRateRadPerSec != null) {
@@ -817,12 +977,41 @@ export function migrateItemRecord(record) {
 
 function renderSkillForm(body, record, ctx) {
   ensureSkillRecord(record);
-  kindNote(body, 'Skill');
+  if (!record.activationMode) record.activationMode = 'Active';
+  if (record.defaultEnabled == null) record.defaultEnabled = true;
+  prependSettingsHeader(body, 'Skill', ctx, record, 'skillId');
   appendDivider(body);
   appendSectionTitle(body, 'General');
   renderRecord(body, record, record, Object.assign({}, ctx, {
     only: ['id', 'label', 'artId'],
   }));
+  body.appendChild(
+    categorySelect(
+      'Activation',
+      [
+        { value: 'Passive', label: 'Passive' },
+        { value: 'Active', label: 'Active' },
+        { value: 'Toggle', label: 'Toggle' },
+      ],
+      record.activationMode || 'Active',
+      (next) => {
+        record.activationMode = next || 'Active';
+        if (ctx.touch) ctx.touch(false);
+      }
+    )
+  );
+  const enLab = document.createElement('label');
+  enLab.className = 'is-check';
+  const enCb = document.createElement('input');
+  enCb.type = 'checkbox';
+  enCb.checked = record.defaultEnabled !== false;
+  enCb.addEventListener('change', () => {
+    record.defaultEnabled = enCb.checked;
+    if (ctx.touch) ctx.touch(false);
+  });
+  enLab.appendChild(enCb);
+  enLab.appendChild(document.createTextNode(' Enabled by Default'));
+  body.appendChild(enLab);
   body.appendChild(categorySelect('Target Type', SKILL_TARGET_TYPES, record.targetType || 'Enemy', (next) => {
     record.targetType = next;
     if (ctx.touch) ctx.touch(false);
@@ -854,14 +1043,96 @@ function renderSkillForm(body, record, ctx) {
         ? 'SPEED_BOOST'
         : record.effectType === 'Spawn'
           ? 'PASS_THROUGH'
-          : 'MELEE_SWING';
+          : record.effectType === 'Generate'
+            ? 'GENERATE_RESOURCE'
+            : record.effectType === 'Produce'
+              ? 'PRODUCE_UNIT'
+              : 'MELEE_SWING';
   if (record.effectType === 'Damage' || record.effectType === 'Heal') {
     record.effect.damage = record.power;
     record.effect.amount = record.power;
   }
+  if (record.effectType === 'Generate') {
+    record.effect.itemId = record.effect.itemId || '';
+    record.effect.amount = record.effect.amount != null ? record.effect.amount : 1;
+    record.effect.intervalSec = record.effect.intervalSec != null ? record.effect.intervalSec : 30;
+    body.appendChild(
+      skillEffectField('Item Id', record.effect.itemId, (next) => {
+        record.effect.itemId = next;
+        if (ctx.touch) ctx.touch(false);
+      })
+    );
+    body.appendChild(
+      skillEffectNumber('Amount', record.effect.amount, (next) => {
+        record.effect.amount = next;
+        if (ctx.touch) ctx.touch(false);
+      })
+    );
+    body.appendChild(
+      skillEffectNumber('Interval Sec', record.effect.intervalSec, (next) => {
+        record.effect.intervalSec = next;
+        record.cooldownSec = next;
+        if (ctx.touch) ctx.touch(false);
+      })
+    );
+  }
+  if (record.effectType === 'Produce') {
+    record.effect.unitId = record.effect.unitId || '';
+    record.effect.amount = record.effect.amount != null ? record.effect.amount : 1;
+    record.effect.intervalSec = record.effect.intervalSec != null ? record.effect.intervalSec : 45;
+    body.appendChild(
+      skillEffectField('Unit Id', record.effect.unitId, (next) => {
+        record.effect.unitId = next;
+        if (ctx.touch) ctx.touch(false);
+      })
+    );
+    body.appendChild(
+      skillEffectNumber('Amount', record.effect.amount, (next) => {
+        record.effect.amount = next;
+        if (ctx.touch) ctx.touch(false);
+      })
+    );
+    body.appendChild(
+      skillEffectNumber('Interval Sec', record.effect.intervalSec, (next) => {
+        record.effect.intervalSec = next;
+        record.cooldownSec = next;
+        if (ctx.touch) ctx.touch(false);
+      })
+    );
+  }
   record.activeDurationSec = record.durationSec;
-  appendDivider(body);
-  body.appendChild(deleteButton(ctx, record.id));
+}
+
+function skillEffectField(label, value, onChange) {
+  const wrap = document.createElement('label');
+  wrap.className = 'editor-field';
+  const caption = document.createElement('span');
+  caption.textContent = label;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.value = value != null ? String(value) : '';
+  input.addEventListener('change', () => onChange(input.value.trim()));
+  wrap.appendChild(caption);
+  wrap.appendChild(input);
+  return wrap;
+}
+
+function skillEffectNumber(label, value, onChange) {
+  const wrap = document.createElement('label');
+  wrap.className = 'editor-field';
+  const caption = document.createElement('span');
+  caption.textContent = label;
+  const input = document.createElement('input');
+  input.type = 'number';
+  input.step = 'any';
+  input.value = value != null ? String(value) : '';
+  input.addEventListener('change', () => {
+    const n = Number(input.value);
+    onChange(isFinite(n) ? n : 0);
+  });
+  wrap.appendChild(caption);
+  wrap.appendChild(input);
+  return wrap;
 }
 
 export function renderTyped(body, key, record, ctx) {
@@ -878,11 +1149,16 @@ export function renderTyped(body, key, record, ctx) {
     const category = weaponCategory(record);
     record.reloadType = reloadTypeForCategory(category);
     ensureWeaponArtId(record);
+    if (typeof record.bulletColor !== 'string' || !record.bulletColor) {
+      record.bulletColor = '#ffe08a';
+    }
+    if (typeof record.color !== 'string' || !record.color) record.color = '#6b9fbf';
+    if (typeof record.label !== 'string') record.label = '';
     if (!record.previewHost) record.previewHost = 'unit';
     if (!isTurretWeaponRecord(record)) delete record.shotFrameArtId;
-    kindNote(body, category);
+    prependSettingsHeader(body, category || 'Weapon', ctx, record, key);
     appendDivider(body);
-    appendSectionTitle(body, 'Appearance & ID');
+    appendSectionTitle(body, 'General');
     body.appendChild(categorySelect('Hold', HOLD_STYLES, shownWeaponHold(record), (next) => {
       record.holdStyle = next;
       ctx.touch(true);
@@ -911,8 +1187,6 @@ export function renderTyped(body, key, record, ctx) {
     renderRecord(body, record, record, Object.assign({}, ctx, {
       only: WEAPON_AMMO,
     }));
-    appendDivider(body);
-    body.appendChild(deleteButton(ctx, record.id));
     return;
   }
   if (key === 'itemId') {
@@ -920,10 +1194,6 @@ export function renderTyped(body, key, record, ctx) {
     let fields = storedItemKeys(category) || ITEM_FIELDS.Block;
     if (!record.pending) {
       fields = fields.filter((name) => name !== 'typeId' && name !== 'modelId' && name !== 'armorSlot');
-      // Base / Turret art locked at Apply — pivots come from that art.
-      if (category === 'Base' || category === 'Turret') {
-        fields = fields.filter((name) => name !== 'artId');
-      }
     }
     if (category === 'Vehicle') syncVehicleModelFromArt(record);
     kindNote(
@@ -934,21 +1204,6 @@ export function renderTyped(body, key, record, ctx) {
           ? 'Melee (Tool)'
           : category
     );
-    if ((category === 'Base' || category === 'Turret') && record.artId) {
-      const locked = document.createElement('p');
-      locked.className = 'editor-note';
-      locked.textContent = 'Art locked at Apply: ' + record.artId;
-      body.appendChild(locked);
-    }
-    if (category === 'Base' || category === 'Turret' || category === 'Vehicle') {
-      const note = document.createElement('p');
-      note.className = 'editor-note';
-      note.textContent =
-        category === 'Vehicle'
-          ? 'Vehicle is unit-host: Multi-Pivot mounts map to Pivot_turrent_1..N (Shared or Per-Mount).'
-          : 'Multi-Pivot: each Pivot_turrent can take its own weaponMount (Shared or Per-Mount).';
-      body.appendChild(note);
-    }
     appendDivider(body);
     if (category === 'Weapon' && record.maxStack !== 1) record.maxStack = 1;
     // weaponId / fireSync / infiniteAmmo edited in Weapon Mounts section for armed placeables.
@@ -968,46 +1223,65 @@ export function renderTyped(body, key, record, ctx) {
     }
     const formCtx = Object.assign({}, ctx, {
       only: fieldsForForm,
-      lockMaxStack: category === 'Weapon',
+      lockMaxStack:
+        category === 'Weapon' ||
+        category === 'Vest' ||
+        category === 'Helmet' ||
+        category === 'Backpack' ||
+        category === 'Shield',
       afterField: (fieldKey, next) => {
         if (fieldKey === 'artId' && category === 'Vehicle') {
           syncVehicleModelFromArt(record);
         }
         if (fieldKey === 'artId' && mountCategories) {
+          const pack = ctx.getPack ? ctx.getPack() : null;
+          const pivots = countTurretPivots(pack, next || record.artId || '');
+          normalizeWeaponMounts(record, pivots);
           ctx.touch(true);
         }
       },
     });
     if (category === 'Backpack') {
+      prependSettingsHeader(body, 'Backpack', ctx, record, key);
+      appendDivider(body);
+      appendSectionTitle(body, 'General');
       // Locked T1–T3 keep id/tier in data; UI only adjusts art (no nested stack fields).
       renderRecord(body, record, record, Object.assign({}, formCtx, { only: ['artId'] }));
-      if (!isLockedBackpack(record)) {
-        appendDivider(body);
-        body.appendChild(deleteButton(ctx, record.id));
-      }
       return;
     }
-    const fieldsNoSkill = fieldsForForm.filter((name) => name !== 'skillId');
-    renderRecord(
-      body,
-      record,
-      record,
-      Object.assign({}, formCtx, { only: fieldsNoSkill })
+    migratePlaceableSkills(record);
+    ensurePlaceableDrops(record);
+    if (record.priorityScore == null) record.priorityScore = 5;
+    if (!record.priorityEnum) record.priorityEnum = category === 'Turret' ? 'TURRET' : category === 'Vehicle' ? 'VEHICLE' : 'NONE';
+
+    const fieldsNoSkill = fieldsForForm.filter(
+      (name) => name !== 'skillId' && name !== 'skills' && name !== 'activeSkills'
     );
-    if (mountCategories) {
-      appendWeaponMountSection(body, record, ctx);
+
+    if (isEngageableEntityCategory(category)) {
+      prependSettingsHeader(body, category, ctx, record, key);
+      appendDivider(body);
+      renderEngageablePlaceableSections(body, record, category, fieldsNoSkill, formCtx, ctx, mountCategories);
+      return;
+    }
+
+    // Non-engageable items (Resource / Tool / Armor / …) keep a simple layout.
+    prependSettingsHeader(body, category || 'Item', ctx, record, key);
+    appendDivider(body);
+    const topKeys = ['id', 'label', 'color', 'artId', 'iconId', 'footprint', 'maxHp', 'armorType'];
+    const topOnly = topKeys.filter((name) => fieldsNoSkill.indexOf(name) >= 0);
+    const restOnly = fieldsNoSkill.filter((name) => topOnly.indexOf(name) < 0);
+    if (topOnly.length) {
+      appendSectionTitle(body, 'General');
+      renderRecord(body, record, record, Object.assign({}, formCtx, { only: topOnly }));
+    }
+    if (restOnly.length) {
+      appendDivider(body);
+      appendSectionTitle(body, 'Stats & Flags');
+      renderRecord(body, record, record, Object.assign({}, formCtx, { only: restOnly }));
     }
     if (category === 'Vest' || category === 'Helmet') {
       renderArmorExtra(body, record, ctx);
-    }
-    if (
-      category === 'Vehicle' ||
-      category === 'Base' ||
-      category === 'Turret' ||
-      category === 'Block'
-    ) {
-      appendDivider(body);
-      renderResistOpenButton(body, record, ctx);
     }
     if (category === 'Shield' || category === 'Shield Energy') {
       const pierce = document.createElement('p');
@@ -1015,13 +1289,173 @@ export function renderTyped(body, key, record, ctx) {
       pierce.textContent = 'The projectile requests the pierce. The shield charges shieldPierceCost.';
       body.appendChild(pierce);
     }
-    if (fields.indexOf('skillId') >= 0) {
-      appendDivider(body);
-      renderBlockSkill(body, record, ctx);
-    }
-    appendDivider(body);
-    body.appendChild(deleteButton(ctx, record.id));
   }
+}
+
+/**
+ * Shared 5-section Settings spine for Block / Turret / Vehicle (+ Block-tab cousins).
+ * Order: General → Defense → Combat, AI & Mobility → Skills → (Drops via panels).
+ */
+function renderEngageablePlaceableSections(body, record, category, fieldsNoSkill, formCtx, ctx, mountCategories) {
+  const engageCtx = Object.assign({}, formCtx, { engageLayout: true });
+
+  // 1. General
+  const lockArtAfterApply =
+    !record.pending &&
+    (category === 'Vehicle' || category === 'Turret' || category === 'Base');
+  const generalKeys = [
+    'id',
+    'label',
+    'artId',
+    'iconId',
+    'color',
+    'footprint',
+    'maxHp',
+    'armorType',
+    'priorityEnum',
+    'priorityScore',
+  ].filter((name) => fieldsNoSkill.indexOf(name) >= 0 || name === 'priorityEnum' || name === 'priorityScore');
+  // Always expose priority pair even if absent from ITEM_FIELDS slice.
+  if (fieldsNoSkill.indexOf('priorityScore') < 0) fieldsNoSkill.push('priorityScore');
+  if (fieldsNoSkill.indexOf('priorityEnum') < 0) fieldsNoSkill.push('priorityEnum');
+  appendSectionTitle(body, 'General');
+  {
+    const grid = document.createElement('div');
+    grid.className = 'editor-general-grid editor-engage-general';
+    let onlyGeneral = generalKeys.filter((name, i, arr) => arr.indexOf(name) === i);
+    if (lockArtAfterApply) {
+      onlyGeneral = onlyGeneral.filter((name) => name !== 'artId');
+      const locked = document.createElement('label');
+      locked.className = 'editor-field editor-art-locked';
+      const cap = document.createElement('span');
+      cap.textContent = 'Art Id';
+      const tag = document.createElement('span');
+      tag.className = 'editor-art-locked-tag';
+      tag.textContent = record.artId || '(none)';
+      tag.title = 'Art Id is locked after Apply (pivot mounts stay valid).';
+      locked.appendChild(cap);
+      locked.appendChild(tag);
+      grid.appendChild(locked);
+    }
+    renderRecord(
+      grid,
+      record,
+      record,
+      Object.assign({}, engageCtx, {
+        only: onlyGeneral,
+        fieldOpts: lockArtAfterApply
+          ? Object.assign({}, engageCtx.fieldOpts || {}, { artId: { locked: true } })
+          : engageCtx.fieldOpts,
+      })
+    );
+    body.appendChild(grid);
+  }
+
+  // 2. Defense
+  appendDivider(body);
+  appendSectionTitle(body, 'Defense (Resist %)');
+  renderResistOpenButton(body, record, engageCtx);
+
+  // 3. Combat, AI & Mobility
+  const combatKeys = fieldsNoSkill.filter((name) => generalKeys.indexOf(name) < 0);
+  const wallOnly = category === 'Block' && !placeableShowsCombat(record, category);
+  const mountOk = !!mountCategories && !wallOnly;
+  const VEHICLE_MOBILITY = [
+    'startUnitDriven',
+    'speed',
+    'speedBase',
+    'speedMax',
+    'accel',
+    'brake',
+    'turnRateRadPerSec',
+    'detectRadius',
+    'mobilityHpRatio',
+    'mobilityRepairChance',
+    'brokenClearSec',
+    'ramSpeedMin',
+    'ramDamage',
+    'driverProtection',
+  ];
+  const WALL_KEYS = [
+    'walkSolid',
+    'projectileSolid',
+    'allowProjectilePass',
+    'pierceCost',
+    'isHarvest',
+    'isWire',
+    'isDoor',
+    'canToggle',
+    'generatorList',
+  ].concat(PLACE_FLAGS);
+
+  appendDivider(body);
+  appendSectionTitle(body, 'Combat, AI & Mobility');
+  const combatHost = document.createElement('div');
+  combatHost.className = 'editor-engage-combat editor-general-grid';
+  body.appendChild(combatHost);
+
+  if (category === 'Turret' || category === 'Base') {
+    if (record.detectRadius == null) record.detectRadius = 192;
+    renderRecord(
+      combatHost,
+      record,
+      record,
+      Object.assign({}, engageCtx, { only: ['detectRadius'] })
+    );
+  } else if (category === 'Vehicle') {
+    const mobilityKeys = VEHICLE_MOBILITY.filter((n) => fieldsNoSkill.indexOf(n) >= 0);
+    if (mobilityKeys.length) {
+      renderRecord(
+        combatHost,
+        record,
+        record,
+        Object.assign({}, engageCtx, { only: mobilityKeys })
+      );
+    }
+  } else if (wallOnly) {
+    const wallKeys = combatKeys.filter((n) => WALL_KEYS.indexOf(n) >= 0);
+    if (wallKeys.length) {
+      renderRecord(
+        combatHost,
+        record,
+        record,
+        Object.assign({}, engageCtx, { only: wallKeys })
+      );
+    } else {
+      const note = document.createElement('p');
+      note.className = 'editor-note';
+      note.textContent = 'Non-combat structure — collision flags only. Arm it to reveal mounts.';
+      combatHost.appendChild(note);
+    }
+  } else {
+    // Armed / special Block cousins (Door, Gen, Factory, combat Block)
+    const more = combatKeys.filter(
+      (n) => n !== 'weaponId' && n !== 'fireSyncMode' && n !== 'infiniteAmmo'
+    );
+    if (more.length) {
+      renderRecord(
+        combatHost,
+        record,
+        record,
+        Object.assign({}, engageCtx, { only: more })
+      );
+    }
+  }
+
+  if (mountOk) {
+    appendWeaponMountSection(combatHost, record, ctx, { nested: true });
+  }
+
+  // 4. Skills
+  appendDivider(body);
+  appendSectionTitle(body, 'Skills');
+  const skillsHost = document.createElement('div');
+  skillsHost.className = 'editor-engage-skills is-full-row';
+  body.appendChild(skillsHost);
+  renderPlaceableSkills(skillsHost, record, Object.assign({}, engageCtx, {
+    only: ['skills'],
+  }));
+  // 5. Drops & Economy — panels.js after form
 }
 
 export {

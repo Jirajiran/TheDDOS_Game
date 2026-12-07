@@ -84,6 +84,10 @@ export function ICON_ITEM_FILE() {
 export function GIMMICK_ART_FILE() {
   return getThemeAssetPath(ACTIVE_THEME, 'GrimmickAsset_Catalog.svg');
 }
+/** Optional UI chrome + Theme_* swatches (Phase 4). Not required for theme.ok. */
+export function UI_CATALOG_FILE() {
+  return getThemeAssetPath(ACTIVE_THEME, 'UI_Catalog.svg');
+}
 
 /**
  * Load theme folder registry (build-time JSON). Safe to call multiple times.
@@ -427,12 +431,30 @@ function normalizeUnitParts(raw) {
     eyeArtId: String(p.eyeArtId || 'Asset_Eye_1').trim() || 'Asset_Eye_1',
     topArtId: String(p.topArtId || '').trim(),
     bottomArtId: String(p.bottomArtId || '').trim(),
+    topArtIds: normalizeLayerArtIds(p.topArtIds, p.topArtId),
+    bottomArtIds: normalizeLayerArtIds(p.bottomArtIds, p.bottomArtId),
   };
+}
+
+/** Ordered overlay layers (≤3). Falls back to single *ArtId. */
+export function normalizeLayerArtIds(list, single) {
+  const out = [];
+  if (Array.isArray(list)) {
+    for (let i = 0; i < list.length && out.length < 3; i++) {
+      const id = String(list[i] || '').trim();
+      if (id) out.push(id);
+    }
+  }
+  if (!out.length) {
+    const one = String(single || '').trim();
+    if (one) out.push(one);
+  }
+  return out;
 }
 
 /**
  * Resolve part recipe for any unit model (preset or custom).
- * @returns {{ bodyArtId:string, armArtId:string, eyeArtId:string, topArtId:string, bottomArtId:string }}
+ * @returns {{ bodyArtId:string, armArtId:string, eyeArtId:string, topArtId:string, bottomArtId:string, topArtIds:string[], bottomArtIds:string[] }}
  */
 export function resolveUnitParts(record) {
   if (record && record.model === 'model.unit.custom') {
@@ -649,6 +671,8 @@ export function artFileForGroupId(groupId) {
   const id = String(groupId || '');
   const theme = ACTIVE_THEME || 'ColdWar';
   if (!id) return getThemeAssetPath(theme, 'Unit_Catalog.svg');
+  // Icon_* (incl. Icon_Red plate) → Icon_Catalog only — never Block/Unit fallback.
+  if (/^Icon_/i.test(id)) return getThemeAssetPath(theme, 'Icon_Catalog.svg');
   if (
     /^Default_skin|^Defalult_Skin|^Template_PlaceHold|^Asset_Top_|^Asset_Arm_Vest_|^Asset_Body_|^Asset_Eye_|^Asset_Arm_Default_|^Outfit_/i.test(
       id
@@ -658,7 +682,6 @@ export function artFileForGroupId(groupId) {
   }
   if (/^Vehicle_/i.test(id)) return getThemeAssetPath(theme, 'Vehicle_Catalog.svg');
   if (/^Block_/i.test(id)) return getThemeAssetPath(theme, 'Block_Catalog.svg');
-  if (/^Icon_/i.test(id)) return getThemeAssetPath(theme, 'Icon_Catalog.svg');
   if (/^Weapon_|^Item_shiled|^Bullet_/i.test(id)) {
     return getThemeAssetPath(theme, 'Weapon_Catalog.svg');
   }

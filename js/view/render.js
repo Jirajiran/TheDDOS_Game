@@ -345,14 +345,7 @@ function resolveRuntimeBlockArtId(b) {
     b.artId = def.artId.trim();
     return b.artId;
   }
-  if (b.isDefeatCondition) {
-    b.artId = 'Block_Base';
-    return b.artId;
-  }
-  if (b.isTurret) {
-    b.artId = 'Block_Turrent_1';
-    return b.artId;
-  }
+  // No Block_Base / Block_Turrent_1 invent — empty → color swatch at draw site.
   return '';
 }
 
@@ -394,6 +387,10 @@ function drawBlockBodies(ctx, blocks, zoom) {
       } else {
         preloadBlockArt();
       }
+    }
+    // Soft multiply tint when author set a non-default color on the placeable.
+    if (drew && b.color && String(b.color).trim() && String(b.color).toLowerCase() !== '#8a8a8a') {
+      applyEntityTint(ctx, b.x + b.w * 0.5, b.y + b.h * 0.5, Math.max(b.w, b.h) * 0.5, b.color);
     }
     ctx.strokeStyle = b.isWire ? '#e8e060' : '#2a2010';
     ctx.lineWidth = (b.isWire ? 2 : 3) / zoom;
@@ -565,10 +562,9 @@ function drawSeatedDriver(ctx, match, vehicle, zoom) {
   if (u.vehicleTween) return;
   const state = vehicleVisualState(vehicle);
   const anchors = getVehicleAnchors(state);
-  const seat =
-    anchors && anchors.seats && anchors.seats[0]
-      ? anchors.seats[0]
-      : { x: 0, y: 0 };
+  // Pivot_UnitDrive / Pivot_Unit only — never invent hull center {0,0}.
+  if (!anchors || !anchors.seats || !anchors.seats[0]) return;
+  const seat = anchors.seats[0];
   const pos = vehicleAnchorWorld(vehicle, seat);
   const ox = u.x;
   const oy = u.y;
@@ -607,14 +603,20 @@ function drawVehicles(ctx, vehicles, zoom, match) {
     const v = vehicles[i];
     if (!v || !v.active) continue;
     // Layer order: hull → seated unit → turrets (all share visual facing).
+    // Empty artId → color swatch only (no Vehicle_ArmorCar invent).
     const state = vehicleVisualState(v);
-    const ok = drawVehicleArt(ctx, state, v.x, v.y, v.facingRad || 0, zoom);
+    const hasArt = typeof v.artId === 'string' && !!v.artId.trim();
+    const ok =
+      hasArt && drawVehicleArt(ctx, state, v.x, v.y, v.facingRad || 0, zoom, v.color);
     if (!ok) {
       ctx.fillStyle = '#5a6670';
       ctx.fillRect(v.x - 40, v.y - 28, 80, 56);
       ctx.strokeStyle = '#222';
       ctx.lineWidth = 2 / (zoom > 0 ? zoom : 1);
       ctx.strokeRect(v.x - 40, v.y - 28, 80, 56);
+      if (v.color && typeof v.color === 'string') {
+        applyEntityTint(ctx, v.x, v.y, 60, v.color);
+      }
     }
     drawSeatedDriver(ctx, match, v, zoom);
     drawVehicleGuns(ctx, v);
@@ -652,6 +654,7 @@ function drawUnits(ctx, units, zoom, match) {
     if (u.hiddenInVehicle && !u.vehicleTween) continue;
 
     const isPlayer = u.role === 'player';
+    const tintColor = u.color && typeof u.color === 'string' ? u.color : '';
     // Z: AssetBottom → Arm → Weapon → Body → AssetTop
     const drewBack = drawUnitVisualBack(ctx, u, zoom);
     if (!drewBack) {
@@ -683,6 +686,11 @@ function drawUnits(ctx, units, zoom, match) {
 
     if (drewBack) {
       drawUnitVisualFront(ctx, u, zoom);
+    }
+
+    // Phase 3 — color tint overlay (multiply via source-atop).
+    if (tintColor && drewBack) {
+      applyEntityTint(ctx, u.x, u.y, u.radius * 2.5, tintColor);
     }
 
     if (u.maxHp > 0 && u.hp < u.maxHp) {
@@ -750,6 +758,30 @@ function stageColor(u) {
   return '#a05050';
 }
 
+function isDefaultEntityTint(color) {
+  const raw = color && String(color).trim().toLowerCase();
+  if (!raw || raw === '#' || raw === '#fff' || raw === '#ffffff') return true;
+  return raw === '#c8c0b0' || raw === '#8a8a8a' || raw === '#6b9fbf';
+}
+
+/**
+ * Multiply color-mix tint clipped to the entity footprint.
+ * Preserves dark outlines (multiply darkens midtones, leaves near-black).
+ */
+function applyEntityTint(ctx, cx, cy, halfExtent, color) {
+  if (!color || isDefaultEntityTint(color)) return;
+  const r = Math.max(2, halfExtent);
+  ctx.save();
+  ctx.beginPath();
+  ctx.arc(cx, cy, r, 0, Math.PI * 2);
+  ctx.clip();
+  ctx.globalCompositeOperation = 'multiply';
+  ctx.globalAlpha = 0.55;
+  ctx.fillStyle = color;
+  ctx.fillRect(cx - r, cy - r, r * 2, r * 2);
+  ctx.restore();
+}
+
 function drawProjectiles(ctx, pools, zoom, match) {
   const projectiles = pools && pools.projectiles;
   if (!projectiles) return;
@@ -771,8 +803,11 @@ function drawProjectiles(ctx, pools, zoom, match) {
     const cos = Math.cos(aim);
     const sin = Math.sin(aim);
     const half = len * 0.5;
-    const color =
-      playerTeam != null && p.team === playerTeam ? '#ffe08a' : '#ff8866';
+    // Phase 3 — bulletColor from weapon/projectile record overrides default palette.
+    const bulletTint = p.bulletColor && typeof p.bulletColor === 'string' ? p.bulletColor : '';
+    const color = bulletTint
+      ? bulletTint
+      : playerTeam != null && p.team === playerTeam ? '#ffe08a' : '#ff8866';
     // Art from WeaponDef.bulletArtId on the projectile — not a weapon id whitelist.
     if (p.bulletArtId) {
       const shot = getProjectileArt(p.bulletArtId);
@@ -784,6 +819,12 @@ function drawProjectiles(ctx, pools, zoom, match) {
         ctx.rotate(aim - Math.PI / 2);
         ctx.imageSmoothingEnabled = true;
         ctx.drawImage(shot, -lay.w * 0.5, -lay.h * 0.5, lay.w, lay.h);
+        if (bulletTint && String(bulletTint).trim().toLowerCase() !== '#ffe08a') {
+          ctx.globalCompositeOperation = 'multiply';
+          ctx.globalAlpha = 0.55;
+          ctx.fillStyle = bulletTint;
+          ctx.fillRect(-lay.w * 0.5, -lay.h * 0.5, lay.w, lay.h);
+        }
         ctx.restore();
         continue;
       }

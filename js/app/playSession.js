@@ -155,6 +155,8 @@ export function createPlaySession(hub) {
         playerMaxHp: player ? player.maxHp : 1,
         gunName,
         ammoLine,
+        hasWeapon: isWeaponSlot(slot),
+        ammoInMag: isWeaponSlot(slot) ? (slot.ammoInMag != null ? slot.ammoInMag : 0) : null,
         simTimeSec: match.simTime != null ? match.simTime : match.time || 0,
         enemiesPresent: (match.enemiesAlive || 0) > 0,
         slots: match.inventory || [],

@@ -1,7 +1,8 @@
 /**
  * Map visual. Path cells are the grid. Areas are rectangles drawn on top.
- * Placed objects and units snap to the L3 grid (64x64) and never overlap footprints.
- * Units/turrets use real SizeView SVG (overflow visible). Blocks use colored footprint only.
+ * Blocks/structures always snap to L3 (64x64) with non-overlapping footprints.
+ * Units/vehicles honor placeSnap (Free default); Alt temporarily inverts Snap/Free.
+ * Units/turrets use real SizeView SVG (overflow visible).
  */
 
 import { PATH_SIZE, clampRect, nextAreaId, worldSize } from './mapDoc.js';
@@ -139,14 +140,33 @@ function rectsOverlap(ax, ay, aw, ah, bx, by, bw, bh) {
 function hasPlacedOverlap(doc, x, y, w, h, ignoreId, reservedMap, ignoreIds) {
   const list = (doc && doc.placedObjects) || [];
   const ignoreSet = ignoreIds || null;
+  const ax = x + w * 0.5;
+  const ay = y + h * 0.5;
+  const aR = Math.min(w, h) * 0.45;
   for (let i = 0; i < list.length; i++) {
     const other = list[i];
     if (!other) continue;
     if (ignoreId && other.id === ignoreId) continue;
     if (ignoreSet && ignoreSet[other.id]) continue;
     const dim = placedDimensions(doc, other);
+    // AABB always (blocks + footprints).
     if (rectsOverlap(x, y, w, h, other.x, other.y, dim.w, dim.h)) {
       return true;
+    }
+    // Free unit/vehicle: also reject collider-radius stack even if footprints barely miss.
+    const isSoft =
+      other.kind === 'unit' ||
+      (other.kind === 'object' &&
+        doc.items &&
+        doc.items[other.templateId] &&
+        isVehicleItemDef(doc.items[other.templateId]));
+    if (isSoft) {
+      const bx = other.x + dim.w * 0.5;
+      const by = other.y + dim.h * 0.5;
+      const bR = Math.min(dim.w, dim.h) * 0.45;
+      const dx = ax - bx;
+      const dy = ay - by;
+      if (dx * dx + dy * dy < (aR + bR) * (aR + bR)) return true;
     }
   }
   if (reservedMap && reservedMap.size) {
@@ -249,13 +269,25 @@ function snapCoord(val, span, maxSpan) {
   return Math.max(0, Math.min(maxSpan - span, Math.floor(val / L3_GRID_SIZE) * L3_GRID_SIZE));
 }
 
+/** Free place: top-left so footprint center (collider / pivot seat) sits on the cursor. */
+function freeCoord(val, span, maxSpan) {
+  return Math.max(0, Math.min(maxSpan - span, val - span * 0.5));
+}
+
+function resolveFootprintOrigin(worldX, worldY, w, h, world, snapOn) {
+  if (snapOn) {
+    return { x: snapCoord(worldX, w, world.w), y: snapCoord(worldY, h, world.h) };
+  }
+  return { x: freeCoord(worldX, w, world.w), y: freeCoord(worldY, h, world.h) };
+}
+
 function appendHpBar(group, x, y, width, height, curHp, maxHp) {
   const bg = el('rect', {
     x: x,
     y: y,
     width: width,
     height: height,
-    rx: 2,
+    rx: 0,
     fill: 'rgba(13, 17, 23, 0.9)',
     stroke: '#000000',
     'stroke-width': 0.5,
@@ -270,7 +302,7 @@ function appendHpBar(group, x, y, width, height, curHp, maxHp) {
     y: y,
     width: Math.max(2, width * ratio),
     height: height,
-    rx: 2,
+    rx: 0,
     fill: ratio > 0.5 ? '#2ea043' : ratio > 0.25 ? '#d29922' : '#f85149',
   });
   group.appendChild(fill);
@@ -281,16 +313,58 @@ export function mountMapView(svg, api) {
   let camera = null;
   let spaceDown = false;
   let hoverPos = null;
+  /** Tracks Alt for Snap/Free invert while hovering / placing / dragging. */
+  let hoverAlt = false;
+  /** Ghost / place facing (math rad, 0=+X). R/Q/E rotate by 45°. */
+  let placeFacingRad = 0;
+  /** @type {{ x: number, y: number, w: number, h: number, until: number }[]} */
+  let placementPulses = [];
+  let shakeTimer = 0;
+
+  /** Blocks always snap. Units/vehicles use placeSnap; Alt inverts. */
+  function effectiveSnapForKind(isUnit, altKey) {
+    if (!isUnit) return true;
+    const base = api.getPlaceSnap ? !!api.getPlaceSnap() : false;
+    return altKey ? !base : base;
+  }
+
+  /** Selection can free-move only when every item is a unit/vehicle. */
+  function selectionAllowsFreeMove(doc, items) {
+    if (!items || !items.length) return false;
+    for (let i = 0; i < items.length; i++) {
+      const it = items[i] && items[i].item;
+      if (!it || it.kind !== 'unit') return false;
+    }
+    return true;
+  }
+
+  /** True when tool template id is non-empty and exists on the doc (not NOPE/none invent). */
+  function resolvePlaceTemplateId(doc, isUnit) {
+    const raw = isUnit
+      ? api.getToolUnitTemplate && api.getToolUnitTemplate()
+      : api.getToolObjTemplate && api.getToolObjTemplate();
+    const tId = String(raw || '').trim();
+    if (!tId || /^(nope|none)$/i.test(tId)) return '';
+    if (isUnit) {
+      if (doc.units && doc.units[tId]) return tId;
+      if (vehicleItemOf(doc, tId)) return tId;
+      return '';
+    }
+    if (doc.items && doc.items[tId]) return tId;
+    return '';
+  }
 
   function placeTemplateMeta(doc, paintDrag) {
     const isUnit = paintDrag.kind === 'unit';
     let wPx = L3_GRID_SIZE;
     let hPx = L3_GRID_SIZE;
-    let tId = '';
     let defaultHp = 100;
     let chosenTeam = 1;
+    const tId = resolvePlaceTemplateId(doc, isUnit);
+    if (!tId) {
+      return { isUnit, wPx, hPx, tId: '', defaultHp, chosenTeam, canPlace: false };
+    }
     if (isUnit) {
-      tId = api.getToolUnitTemplate() || Object.keys(doc.units || {})[0] || 'Player';
       const vehicle = vehicleItemOf(doc, tId);
       if (vehicle) {
         const fp = itemFootprint(vehicle);
@@ -306,7 +380,6 @@ export function mountMapView(svg, api) {
       }
       chosenTeam = api.getToolUnitTeam ? api.getToolUnitTeam() : (tId === 'Player' ? 1 : 2);
     } else {
-      tId = api.getToolObjTemplate() || Object.keys(doc.items || {})[0] || 'Wall_Wood';
       const itemDef = doc.items && doc.items[tId];
       const fp = itemFootprint(itemDef);
       wPx = fp.w * L3_GRID_SIZE;
@@ -314,15 +387,18 @@ export function mountMapView(svg, api) {
       defaultHp = (itemDef && (itemDef.maxHp != null ? itemDef.maxHp : itemDef.hp)) || 100;
       chosenTeam = api.getToolObjTeam ? api.getToolObjTeam() : 1;
     }
-    return { isUnit, wPx, hPx, tId, defaultHp, chosenTeam };
+    return { isUnit, wPx, hPx, tId, defaultHp, chosenTeam, canPlace: true };
   }
 
-  function reserveCellJob(doc, paintDrag, meta, gx, gy) {
+  function reserveCellJob(doc, paintDrag, meta, gx, gy, opts) {
     const cellKey = gx + ',' + gy + ',' + meta.wPx + ',' + meta.hPx;
     if (!paintDrag.reserved) paintDrag.reserved = new Map();
     if (!paintDrag.queue) paintDrag.queue = [];
     if (paintDrag.reserved.has(cellKey)) return false;
-    if (hasPlacedOverlap(doc, gx, gy, meta.wPx, meta.hPx, '', paintDrag.reserved)) return false;
+    const skipOverlap = !!(opts && opts.skipOverlap);
+    if (!skipOverlap && hasPlacedOverlap(doc, gx, gy, meta.wPx, meta.hPx, '', paintDrag.reserved)) {
+      return false;
+    }
     const job = {
       key: cellKey,
       x: gx,
@@ -341,9 +417,23 @@ export function mountMapView(svg, api) {
   }
 
   /** Reserve every footprint cell along the drag vector (not just pointer samples). */
-  function reservePlaceAt(doc, world, p, paintDrag) {
+  function reservePlaceAt(doc, world, p, paintDrag, altKey) {
     if (!doc || !paintDrag) return false;
     const meta = placeTemplateMeta(doc, paintDrag);
+    // Empty / missing / NOPE template — never invent Player / Wall_Wood / ids[0].
+    if (!meta.canPlace || !meta.tId) return false;
+    const snapOn = effectiveSnapForKind(meta.isUnit, !!altKey);
+    if (!snapOn) {
+      // Free Unit/Vehicle: one placement centered on cursor (no L3 spray / overlap lock).
+      if (paintDrag.freePlaced) return false;
+      const pos = resolveFootprintOrigin(p.x, p.y, meta.wPx, meta.hPx, world, false);
+      if (!reserveCellJob(doc, paintDrag, meta, pos.x, pos.y, { skipOverlap: true })) return false;
+      paintDrag.freePlaced = true;
+      paintDrag.lastWorld = { x: p.x, y: p.y };
+      scheduleMaterialize(paintDrag);
+      paint();
+      return true;
+    }
     const from = paintDrag.lastWorld || p;
     let added = 0;
     forEachCellAlongSegment(from.x, from.y, p.x, p.y, meta.wPx, meta.hPx, world, (gx, gy) => {
@@ -360,6 +450,7 @@ export function mountMapView(svg, api) {
 
   function materializeJob(doc, paintDrag, job) {
     if (!doc || !paintDrag || !job) return false;
+    if (!job.templateId) return false;
     if (!doc.placedObjects) doc.placedObjects = [];
     const newInst = {
       id: (job.kind === 'unit' ? 'unit_' : 'obj_') + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6),
@@ -370,12 +461,14 @@ export function mountMapView(svg, api) {
       team: job.team,
       currentHp: job.currentHp,
       maxHp: job.maxHp,
+      facingRad: placeFacingRad,
     };
     doc.placedObjects.push(newInst);
     if (paintDrag.reserved) paintDrag.reserved.delete(job.key);
     api.setSelectedPlacedId(newInst.id);
     api.selectArea('');
     paintDrag.placed = true;
+    pushPlacementPulse(job.x, job.y, job.w, job.h);
     api.touch({ skipHistory: true });
     return true;
   }
@@ -423,14 +516,80 @@ export function mountMapView(svg, api) {
     if (!doc || !camera) return;
     const world = worldSize(doc);
     const zoomPct = Math.max(100, Math.round((world.w / Math.max(1, camera.w)) * 100));
-    let gridX = null;
-    let gridY = null;
+    let l3x = null;
+    let l3y = null;
     if (hoverPos && hoverPos.x >= 0 && hoverPos.y >= 0 && hoverPos.x < world.w && hoverPos.y < world.h) {
       // 1-based L3 cell indices (never show 0,0 — first cell is 1,1).
-      gridX = Math.floor(hoverPos.x / L3_GRID_SIZE) + 1;
-      gridY = Math.floor(hoverPos.y / L3_GRID_SIZE) + 1;
+      l3x = Math.floor(hoverPos.x / L3_GRID_SIZE) + 1;
+      l3y = Math.floor(hoverPos.y / L3_GRID_SIZE) + 1;
     }
-    api.onViewState({ zoomPct, gridX, gridY });
+    api.onViewState({ zoomPct, l3x, l3y, gridX: l3x, gridY: l3y });
+  }
+
+  function triggerPlaceShake() {
+    if (api.playUiDenial) api.playUiDenial();
+    svg.classList.remove('editor-ghost-shake');
+    void svg.offsetWidth;
+    svg.classList.add('editor-ghost-shake');
+    if (shakeTimer) clearTimeout(shakeTimer);
+    shakeTimer = setTimeout(() => {
+      svg.classList.remove('editor-ghost-shake');
+      shakeTimer = 0;
+    }, 130);
+  }
+
+  function pushPlacementPulse(x, y, w, h) {
+    placementPulses.push({ x, y, w, h, until: performance.now() + 150 });
+  }
+
+  function radiusPxForPlaced(doc, item) {
+    if (!item) return 0;
+    if (item.kind === 'unit') {
+      const unitDef = doc.units && doc.units[item.templateId];
+      if (unitDef && typeof unitDef.senseRadiusPath === 'number') {
+        return unitDef.senseRadiusPath * PATH_SIZE;
+      }
+      return sensePathToBlocks(0.25) * BLOCK_SIZE;
+    }
+    const itemDef = doc.items && doc.items[item.templateId];
+    if (!itemDef) return 0;
+    const candidates = [itemDef.detectRadius, itemDef.healRadius, itemDef.triggerRadius];
+    let best = 0;
+    for (let i = 0; i < candidates.length; i++) {
+      const n = Number(candidates[i]);
+      if (Number.isFinite(n) && n > best) best = n;
+    }
+    return best;
+  }
+
+  function radiusPxForTemplate(doc, isUnit, templateId) {
+    if (!templateId) return 0;
+    if (isUnit) {
+      const vehicle = vehicleItemOf(doc, templateId);
+      if (vehicle) {
+        const candidates = [vehicle.detectRadius, vehicle.healRadius, vehicle.triggerRadius];
+        let best = 0;
+        for (let i = 0; i < candidates.length; i++) {
+          const n = Number(candidates[i]);
+          if (Number.isFinite(n) && n > best) best = n;
+        }
+        return best;
+      }
+      const unitDef = doc.units && doc.units[templateId];
+      if (unitDef && typeof unitDef.senseRadiusPath === 'number') {
+        return unitDef.senseRadiusPath * PATH_SIZE;
+      }
+      return 0;
+    }
+    const itemDef = doc.items && doc.items[templateId];
+    if (!itemDef) return 0;
+    const candidates = [itemDef.detectRadius, itemDef.healRadius, itemDef.triggerRadius];
+    let best = 0;
+    for (let i = 0; i < candidates.length; i++) {
+      const n = Number(candidates[i]);
+      if (Number.isFinite(n) && n > best) best = n;
+    }
+    return best;
   }
 
   function refreshCursor(worldPt) {
@@ -634,6 +793,10 @@ export function mountMapView(svg, api) {
       title.textContent = `${item.templateId || item.id} (Team ${item.team != null ? item.team : 1}) @ ${item.x},${item.y}`;
       group.appendChild(title);
 
+      const face =
+        item.facingRad != null && Number.isFinite(Number(item.facingRad))
+          ? Number(item.facingRad)
+          : undefined;
       if (item.kind === 'unit') {
         const vehicleDef = vehicleItemOf(doc, item.templateId);
         if (vehicleDef) {
@@ -646,7 +809,8 @@ export function mountMapView(svg, api) {
             dim.w,
             dim.h,
             pack,
-            onPoolReady
+            onPoolReady,
+            face
           );
           if (iconSvg) group.appendChild(iconSvg);
           const frame = el('rect', {
@@ -654,7 +818,7 @@ export function mountMapView(svg, api) {
             y: item.y + 2,
             width: Math.max(8, dim.w - 4),
             height: Math.max(8, dim.h - 4),
-            rx: 4,
+            rx: 0,
             fill: 'none',
             stroke: isSelected ? '#ffd700' : teamColor,
             'stroke-width': isSelected ? 3.5 : 1.75,
@@ -680,7 +844,8 @@ export function mountMapView(svg, api) {
             L3_GRID_SIZE,
             L3_GRID_SIZE,
             pack,
-            onPoolReady
+            onPoolReady,
+            face
           );
           if (iconSvg) {
             group.appendChild(iconSvg);
@@ -703,7 +868,7 @@ export function mountMapView(svg, api) {
             y: item.y + 1,
             width: L3_GRID_SIZE - 2,
             height: L3_GRID_SIZE - 2,
-            rx: 3,
+            rx: 0,
             fill: 'none',
             stroke: isSelected ? '#ffd700' : teamColor,
             'stroke-opacity': isSelected ? '1' : '0.45',
@@ -711,14 +876,22 @@ export function mountMapView(svg, api) {
           });
           group.appendChild(frame);
 
-          appendHpBar(group, item.x + 10, item.y + 56, 44, 4, item.currentHp, item.maxHp);
+          appendHpBar(
+            group,
+            item.x + 6,
+            item.y + dim.h - 9,
+            Math.max(12, dim.w - 12),
+            5,
+            item.currentHp,
+            item.maxHp
+          );
         }
       } else {
         const itemDef = doc.items && doc.items[item.templateId];
         const def = itemDef || { id: item.templateId };
         const structureIcon = isVehicleItemDef(def)
-          ? buildVehicleMapIcon(null, doc, def, item.x, item.y, dim.w, dim.h, pack, onPoolReady)
-          : buildStructureMapIcon(null, doc, def, item.x, item.y, dim.w, dim.h, pack, onPoolReady);
+          ? buildVehicleMapIcon(null, doc, def, item.x, item.y, dim.w, dim.h, pack, onPoolReady, face)
+          : buildStructureMapIcon(null, doc, def, item.x, item.y, dim.w, dim.h, pack, onPoolReady, face);
         if (structureIcon) group.appendChild(structureIcon);
 
         const frame = el('rect', {
@@ -726,7 +899,7 @@ export function mountMapView(svg, api) {
           y: item.y + 2,
           width: Math.max(8, dim.w - 4),
           height: Math.max(8, dim.h - 4),
-          rx: 4,
+          rx: 0,
           fill: 'none',
           stroke: isSelected ? '#ffd700' : teamColor,
           'stroke-width': isSelected ? 3.5 : 1.75,
@@ -788,21 +961,42 @@ export function mountMapView(svg, api) {
     // 8b. Ghost preview for active placement mode (shows actual footprint & real SizeView SVG icon)
     if (!drag && !spaceDown && (toolMode === 'place-obj' || toolMode === 'place-unit') && hoverPos) {
       const isUnit = toolMode === 'place-unit';
+      const tId = resolvePlaceTemplateId(doc, isUnit);
+      // No template selected — no ghost (and place path already no-ops).
+      if (tId) {
       let wPx = L3_GRID_SIZE;
       let hPx = L3_GRID_SIZE;
-      let gx = snapCoord(hoverPos.x, wPx, world.w);
-      let gy = snapCoord(hoverPos.y, hPx, world.h);
+      const snapOn = effectiveSnapForKind(isUnit, hoverAlt);
+      // Match materializeJob facing so ghost orientation == placed result.
+      const ghostFacing = placeFacingRad;
+      const ghostTeam = isUnit
+        ? api.getToolUnitTeam
+          ? api.getToolUnitTeam()
+          : 2
+        : api.getToolObjTeam
+          ? api.getToolObjTeam()
+          : 1;
+      const teamColor = TEAM_COLORS[ghostTeam != null ? ghostTeam : 1] || '#388bfd';
 
       const ghostGroup = el('g', { opacity: '0.68', 'pointer-events': 'none' });
+      const vehicleDef = isUnit ? vehicleItemOf(doc, tId) : null;
+      const isFootUnit = isUnit && !vehicleDef;
+      if (vehicleDef) {
+        const fp = itemFootprint(vehicleDef);
+        wPx = fp.w * L3_GRID_SIZE;
+        hPx = fp.h * L3_GRID_SIZE;
+      } else if (!isUnit) {
+        const itemDef = doc.items && doc.items[tId];
+        const fp = itemFootprint(itemDef);
+        wPx = fp.w * L3_GRID_SIZE;
+        hPx = fp.h * L3_GRID_SIZE;
+      }
+      const origin = resolveFootprintOrigin(hoverPos.x, hoverPos.y, wPx, hPx, world, snapOn);
+      const gx = origin.x;
+      const gy = origin.y;
+
       if (isUnit) {
-        const tId = api.getToolUnitTemplate() || Object.keys(doc.units || {})[0] || 'Player';
-        const vehicleDef = vehicleItemOf(doc, tId);
         if (vehicleDef) {
-          const fp = itemFootprint(vehicleDef);
-          wPx = fp.w * L3_GRID_SIZE;
-          hPx = fp.h * L3_GRID_SIZE;
-          gx = snapCoord(hoverPos.x, wPx, world.w);
-          gy = snapCoord(hoverPos.y, hPx, world.h);
           const icon = buildVehicleMapIcon(
             null,
             doc,
@@ -812,7 +1006,8 @@ export function mountMapView(svg, api) {
             wPx,
             hPx,
             pack,
-            onPoolReady
+            onPoolReady,
+            ghostFacing
           );
           if (icon) ghostGroup.appendChild(icon);
         } else {
@@ -826,45 +1021,82 @@ export function mountMapView(svg, api) {
             L3_GRID_SIZE,
             L3_GRID_SIZE,
             pack,
-            onPoolReady
+            onPoolReady,
+            ghostFacing
           );
           if (icon) ghostGroup.appendChild(icon);
         }
       } else {
-        const tId = api.getToolObjTemplate() || Object.keys(doc.items || {})[0] || 'Wall_Wood';
         const itemDef = doc.items && doc.items[tId];
-        const fp = itemFootprint(itemDef);
-        wPx = fp.w * L3_GRID_SIZE;
-        hPx = fp.h * L3_GRID_SIZE;
-        gx = snapCoord(hoverPos.x, wPx, world.w);
-        gy = snapCoord(hoverPos.y, hPx, world.h);
         const def = itemDef || { id: tId };
         const icon = isVehicleItemDef(def)
-          ? buildVehicleMapIcon(null, doc, def, gx, gy, wPx, hPx, pack, onPoolReady)
-          : buildStructureMapIcon(null, doc, def, gx, gy, wPx, hPx, pack, onPoolReady);
+          ? buildVehicleMapIcon(null, doc, def, gx, gy, wPx, hPx, pack, onPoolReady, ghostFacing)
+          : buildStructureMapIcon(null, doc, def, gx, gy, wPx, hPx, pack, onPoolReady, ghostFacing);
         if (icon) ghostGroup.appendChild(icon);
       }
 
+      // Free place still anti-overlaps (collider + footprint); blocks always snap+overlap.
       const blocked = hasPlacedOverlap(doc, gx, gy, wPx, hPx, '');
       const ghostFrame = el('rect', {
-        x: gx,
-        y: gy,
-        width: wPx,
-        height: hPx,
+        x: gx + (isFootUnit ? 1 : 2),
+        y: gy + (isFootUnit ? 1 : 2),
+        width: Math.max(8, wPx - (isFootUnit ? 2 : 4)),
+        height: Math.max(8, hPx - (isFootUnit ? 2 : 4)),
+        rx: 0,
         fill: blocked
           ? 'rgba(248, 81, 73, 0.24)'
           : isUnit
             ? 'rgba(88, 166, 255, 0.14)'
             : 'rgba(46, 160, 67, 0.14)',
-        stroke: blocked ? '#f85149' : isUnit ? '#58a6ff' : '#3fb950',
-        'stroke-dasharray': '6 3',
+        stroke: blocked ? '#f85149' : teamColor,
+        'stroke-dasharray': snapOn ? '6 3' : '2 4',
         'stroke-width': 2.5,
+        'stroke-opacity': blocked ? '1' : '0.85',
       });
       ghostGroup.appendChild(ghostFrame);
+      const ghostR = radiusPxForTemplate(doc, isUnit, tId);
+      if (ghostR > 0) {
+        ghostGroup.appendChild(
+          el('circle', {
+            cx: gx + wPx / 2,
+            cy: gy + hPx / 2,
+            r: ghostR,
+            fill: 'none',
+            stroke: blocked ? '#f85149' : teamColor,
+            'stroke-width': 1.5,
+            'stroke-dasharray': '6 5',
+            'stroke-opacity': '0.75',
+          })
+        );
+      }
       svg.appendChild(ghostGroup);
+      }
     }
 
-    // 9. Detect Rad gizmo for selected unit / turret
+    // 8c. Placement pulse flashes
+    if (placementPulses.length) {
+      const now = performance.now();
+      placementPulses = placementPulses.filter((p) => p.until > now);
+      if (placementPulses.length) {
+        const pulseG = el('g', { class: 'map-place-pulses', 'pointer-events': 'none' });
+        for (let i = 0; i < placementPulses.length; i++) {
+          const p = placementPulses[i];
+          pulseG.appendChild(
+            el('rect', {
+              x: p.x,
+              y: p.y,
+              width: p.w,
+              height: p.h,
+              class: 'editor-place-pulse',
+            })
+          );
+        }
+        svg.appendChild(pulseG);
+        requestAnimationFrame(() => paint());
+      }
+    }
+
+    // 9. Detect / heal / trigger radius for selected placed
     paintDetectGizmo(svg, doc, selectedPlacedIds);
 
     // 10. Tactical graph / cover overlay (packaging bake preview)
@@ -880,20 +1112,7 @@ export function mountMapView(svg, api) {
     for (let i = 0; i < selectedIds.length; i++) {
       const item = placedList.find((p) => p && p.id === selectedIds[i]);
       if (!item) continue;
-      let radiusPx = 0;
-      if (item.kind === 'unit') {
-        const unitDef = doc.units && doc.units[item.templateId];
-        if (unitDef && typeof unitDef.senseRadiusPath === 'number') {
-          radiusPx = unitDef.senseRadiusPath * PATH_SIZE;
-        } else {
-          radiusPx = sensePathToBlocks(0.25) * BLOCK_SIZE;
-        }
-      } else {
-        const itemDef = doc.items && doc.items[item.templateId];
-        if (itemDef && typeof itemDef.detectRadius === 'number') {
-          radiusPx = itemDef.detectRadius;
-        }
-      }
+      const radiusPx = radiusPxForPlaced(doc, item);
       if (!(radiusPx > 0)) continue;
       const dim = placedDimensions(doc, item);
       const cx = item.x + dim.w / 2;
@@ -1036,6 +1255,7 @@ export function mountMapView(svg, api) {
     const world = worldSize(doc);
     ensureCamera(world);
     const p = clientToWorld(svg, event.clientX, event.clientY);
+    hoverAlt = !!event.altKey;
 
     // Right button: ignore (no tray / no map action).
     if (event.button === 2) {
@@ -1086,6 +1306,22 @@ export function mountMapView(svg, api) {
     // 1–2. Place Object / Unit — reserve cells while dragging; materialize next frame.
     if (toolMode === 'place-obj' || toolMode === 'place-unit') {
       const beforeSnapshot = api.snapshot ? api.snapshot() : '';
+      const meta = placeTemplateMeta(doc, {
+        kind: toolMode === 'place-unit' ? 'unit' : 'object',
+      });
+      if (!meta.canPlace || !meta.tId) {
+        triggerPlaceShake();
+        event.preventDefault();
+        return;
+      }
+      hoverAlt = !!event.altKey;
+      const snapOn = effectiveSnapForKind(meta.isUnit, hoverAlt);
+      const origin0 = resolveFootprintOrigin(p.x, p.y, meta.wPx, meta.hPx, world, snapOn);
+      if (hasPlacedOverlap(doc, origin0.x, origin0.y, meta.wPx, meta.hPx, '')) {
+        triggerPlaceShake();
+        event.preventDefault();
+        return;
+      }
       drag = {
         mode: 'paint-place',
         kind: toolMode === 'place-unit' ? 'unit' : 'object',
@@ -1094,12 +1330,13 @@ export function mountMapView(svg, api) {
         queue: [],
         raf: 0,
         placed: false,
+        freePlaced: false,
         beforeSnapshot,
       };
       try {
         svg.setPointerCapture(event.pointerId);
       } catch (_) {}
-      reservePlaceAt(doc, world, p, drag);
+      reservePlaceAt(doc, world, p, drag, hoverAlt);
       event.preventDefault();
       return;
     }
@@ -1223,6 +1460,7 @@ export function mountMapView(svg, api) {
     ensureCamera(world);
     const p = clientToWorld(svg, event.clientX, event.clientY);
     hoverPos = p;
+    hoverAlt = !!event.altKey;
 
     if (!drag) {
       refreshCursor(p);
@@ -1252,8 +1490,23 @@ export function mountMapView(svg, api) {
         : [{ item: drag.item, ox: drag.item.x, oy: drag.item.y }];
       const primary = drag.item;
       const dim0 = placedDimensions(doc, primary);
-      const nx = Math.max(0, Math.min(world.w - dim0.w, Math.round((p.x - drag.offsetX) / L3_GRID_SIZE) * L3_GRID_SIZE));
-      const ny = Math.max(0, Math.min(world.h - dim0.h, Math.round((p.y - drag.offsetY) / L3_GRID_SIZE) * L3_GRID_SIZE));
+      const canFree = selectionAllowsFreeMove(doc, group);
+      const snapOn = !canFree || effectiveSnapForKind(true, hoverAlt);
+      let nx;
+      let ny;
+      if (snapOn) {
+        nx = Math.max(
+          0,
+          Math.min(world.w - dim0.w, Math.round((p.x - drag.offsetX) / L3_GRID_SIZE) * L3_GRID_SIZE)
+        );
+        ny = Math.max(
+          0,
+          Math.min(world.h - dim0.h, Math.round((p.y - drag.offsetY) / L3_GRID_SIZE) * L3_GRID_SIZE)
+        );
+      } else {
+        nx = Math.max(0, Math.min(world.w - dim0.w, p.x - drag.offsetX));
+        ny = Math.max(0, Math.min(world.h - dim0.h, p.y - drag.offsetY));
+      }
       const dx = nx - (group.find((g) => g.item === primary) || group[0]).ox;
       const dy = ny - (group.find((g) => g.item === primary) || group[0]).oy;
       if (dx === 0 && dy === 0) {
@@ -1289,7 +1542,7 @@ export function mountMapView(svg, api) {
     }
 
     if (drag.mode === 'paint-place') {
-      reservePlaceAt(doc, world, p, drag);
+      reservePlaceAt(doc, world, p, drag, hoverAlt);
       return;
     }
 
@@ -1378,9 +1631,19 @@ export function mountMapView(svg, api) {
     if (mode === 'paint-place') flushPaintPlace(drag);
     const painted = mode === 'paint-place' && drag.placed;
     const skipHistory = mode === 'pan' || mode === 'marquee-select' || !beforeSnapshot;
+    const historyLabel =
+      mode === 'paint-place'
+        ? 'Place'
+        : mode === 'move-placed'
+          ? 'Move'
+          : mode === 'draw'
+            ? 'Draw Area'
+            : mode === 'move' || mode === 'resize'
+              ? 'Edit Area'
+              : 'Edit';
     drag = null;
-    if (!skipHistory && api.commitHistory) {
-      api.commitHistory(beforeSnapshot);
+    if (!skipHistory && (mode !== 'paint-place' || painted) && api.commitHistory) {
+      api.commitHistory(beforeSnapshot, historyLabel);
     }
     refreshCursor();
     paint();
@@ -1411,15 +1674,77 @@ export function mountMapView(svg, api) {
   );
 
   window.addEventListener('keydown', (event) => {
-    if (event.code !== 'Space') return;
+    if (event.key === 'Alt') {
+      if (!hoverAlt) {
+        hoverAlt = true;
+        const toolMode = api.getToolMode ? api.getToolMode() : 'area';
+        if (toolMode === 'place-obj' || toolMode === 'place-unit' || (drag && drag.mode === 'move-placed')) {
+          paint();
+        }
+      }
+      return;
+    }
     const tag = event.target && event.target.tagName;
     if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
+    const step = Math.PI / 4;
+    const rotKey =
+      event.key === 'r' ||
+      event.key === 'R' ||
+      event.code === 'KeyR' ||
+      event.code === 'KeyQ' ||
+      event.code === 'KeyE';
+    if (rotKey) {
+      const dir = event.code === 'KeyQ' ? -1 : 1;
+      const toolMode = api.getToolMode ? api.getToolMode() : 'area';
+      const ids = api.getSelectedPlacedIds
+        ? api.getSelectedPlacedIds()
+        : api.getSelectedPlacedId
+          ? [api.getSelectedPlacedId()].filter(Boolean)
+          : [];
+      if (ids.length && (toolMode === 'select' || toolMode === 'area')) {
+        const doc = api.getDoc ? api.getDoc() : null;
+        const list = (doc && doc.placedObjects) || [];
+        let changed = false;
+        for (let i = 0; i < ids.length; i++) {
+          const inst = list.find((p) => p && p.id === ids[i]);
+          if (!inst) continue;
+          const cur = Number(inst.facingRad) || 0;
+          inst.facingRad = cur + dir * step;
+          if (!inst.overrides || typeof inst.overrides !== 'object') inst.overrides = {};
+          inst.overrides.facingDeg = (inst.facingRad * 180) / Math.PI;
+          changed = true;
+        }
+        if (changed) {
+          api.touch({ historyLabel: 'Rotate Placed' });
+          paint();
+          event.preventDefault();
+          return;
+        }
+      }
+      if (toolMode === 'place-obj' || toolMode === 'place-unit') {
+        placeFacingRad += dir * step;
+        paint();
+        event.preventDefault();
+        return;
+      }
+    }
+    if (event.code !== 'Space') return;
     spaceDown = true;
     refreshCursor();
     event.preventDefault();
   });
 
   window.addEventListener('keyup', (event) => {
+    if (event.key === 'Alt') {
+      if (hoverAlt) {
+        hoverAlt = false;
+        const toolMode = api.getToolMode ? api.getToolMode() : 'area';
+        if (toolMode === 'place-obj' || toolMode === 'place-unit' || (drag && drag.mode === 'move-placed')) {
+          paint();
+        }
+      }
+      return;
+    }
     if (event.code !== 'Space') return;
     spaceDown = false;
     refreshCursor();

@@ -4,7 +4,9 @@
  */
 
 import {
+  ACTIVE_THEME,
   BLOCK_ART_FILE,
+  ICON_ITEM_FILE,
   ITEM_HOLD_FILE,
   UNIT_TEMPLATE_FILE,
   VEHICLE_ART_FILE,
@@ -36,12 +38,27 @@ import {
   renderPanel,
   renderPlacedTray,
   releaseTrailClaim,
+  clearTrailPreview,
+  syncObjectsLivePreview,
   clearFieldHelp,
   setFieldHelp,
 } from './panels.js';
+import {
+  installAudioPack,
+  warmSfxPool,
+  playUiClick,
+  playUiSelect,
+  playUiDenial,
+  unlockAudio,
+} from '../audio/sfx.js';
 import { formatCatalogId } from './recordForm.js';
 import { isBlockTabKind, itemCategory } from './sheetForm.js';
 import { initEmptyArtPools, renderTemplateThumb } from './unitArt.js';
+import { installTooltipDelegation } from './uiTooltip.js';
+import {
+  mountWorkspaceSplit,
+  syncOverlayWindows,
+} from './workspaceSplit.js';
 import { writeEditorTestPlay } from '../session/editorTestPlay.js';
 import {
   firstTeamId,
@@ -55,6 +72,7 @@ import {
   saveMapFile,
   saveMapFileAs,
 } from './fileStore.js';
+import { getUiCatalogNode, loadUiThemeCatalog } from '../ui/themeLoader.js';
 
 const PACK_BASE = 'data/pack/';
 const MAX_HISTORY = 60;
@@ -67,7 +85,7 @@ const state = {
   areaId: '',
   spawnKey: '',
   rulesKey: 'rule',
-  sheetIds: { unitId: 'Player', weaponId: '', itemId: '', skillId: '' },
+  sheetIds: { unitId: '', weaponId: '', itemId: '', skillId: '' },
   toolMode: 'area', // 'area' | 'place-obj' | 'place-unit' | 'select'
   graphOverlayMode: 'off', // 'off' | 'graph' | 'quality' | 'manual'
   selectedPlacedIds: [],
@@ -81,6 +99,9 @@ const state = {
   showGrid: true,
   trayFade: 100,
   placeFilter: 'all', // 'all' | 'block' | 'vehicle' — unit picker filter
+  /** Unit/Vehicle placement: false = Free (default), true = Snap to L3. Alt inverts. */
+  placeSnap: false,
+  flyoutTileSize: 56,
 };
 
 /** Disk file session (File System Access handle + dirty tracking). */
@@ -126,6 +147,10 @@ function show(id) {
   for (let i = 0; i < keys.length; i++) {
     screens[keys[i]].hidden = keys[i] !== id;
   }
+  if (id === 'create') {
+    setCreateError('');
+    syncResumeDraftUi();
+  }
 }
 
 async function fetchJson(url) {
@@ -150,6 +175,7 @@ async function loadPackDefs(onStatus) {
   pack.vehicleArt = '';
   pack.blockArt = '';
   pack.itemHoldArt = '';
+  pack.iconArt = '';
   return pack;
 }
 
@@ -194,6 +220,7 @@ async function loadThemeArtIntoPack(pack, onStatus) {
   pack.vehicleArt = await loadSvgOptional(VEHICLE_ART_FILE(), 'vehicle art');
   pack.blockArt = await loadSvgOptional(BLOCK_ART_FILE(), 'block art');
   pack.itemHoldArt = await loadSvgOptional(ITEM_HOLD_FILE(), 'item hold art');
+  pack.iconArt = await loadSvgOptional(ICON_ITEM_FILE(), 'icon art');
 
   // Editor Ready: catalogs + defs only — no theme-wide bake. Preview/Main pools start empty.
   onStatus('Art catalogs ready…');
@@ -217,11 +244,27 @@ function pruneSelectedPlacedIds() {
   );
 }
 
+function historyEntrySnap(entry) {
+  return entry && typeof entry === 'object' ? entry.snap : entry;
+}
+
+function historyEntryLabel(entry) {
+  return entry && typeof entry === 'object' && entry.label ? entry.label : 'Edit';
+}
+
 function updateHistoryUi() {
   const undoBtn = document.getElementById('editor-undo');
   const redoBtn = document.getElementById('editor-redo');
-  if (undoBtn) undoBtn.disabled = history.undo.length === 0;
-  if (redoBtn) redoBtn.disabled = history.redo.length === 0;
+  const undoTop = history.undo.length ? history.undo[history.undo.length - 1] : null;
+  const redoTop = history.redo.length ? history.redo[history.redo.length - 1] : null;
+  if (undoBtn) {
+    undoBtn.disabled = !undoTop;
+    undoBtn.textContent = undoTop ? 'Undo: ' + historyEntryLabel(undoTop) : 'Undo';
+  }
+  if (redoBtn) {
+    redoBtn.disabled = !redoTop;
+    redoBtn.textContent = redoTop ? 'Redo: ' + historyEntryLabel(redoTop) : 'Redo';
+  }
 }
 
 function resetHistory() {
@@ -258,16 +301,19 @@ function refreshDirtyFlag() {
 function updateDocChrome() {
   const title = document.getElementById('editor-title');
   const copy = document.getElementById('editor-copy');
+  const dirtyBadge = document.getElementById('editor-dirty-badge');
   if (!state.doc) {
     if (title) title.textContent = 'Map editor';
     document.title = 'Map editor';
+    if (dirtyBadge) dirtyBadge.hidden = true;
     return;
   }
-  const star = fileSession.dirty ? '*' : '';
   const name = state.doc.name || 'untitled_map';
   const size = ' · ' + state.doc.pathCols + '×' + state.doc.pathRows;
-  if (title) title.textContent = star + name + size;
-  document.title = star + name + ' · Map editor';
+  // Keep the map name clean — dirty marker lives on document.title + badge.
+  if (title) title.textContent = name + size;
+  document.title = (fileSession.dirty ? '* ' : '') + name + ' · Map editor';
+  if (dirtyBadge) dirtyBadge.hidden = !fileSession.dirty;
   if (copy && fileSession.displayName) {
     const hint = fileSession.dirty ? 'Unsaved changes · ' : 'Saved · ';
     // Keep bake/status notes if they do not mention file session.
@@ -278,12 +324,13 @@ function updateDocChrome() {
   }
 }
 
-function commitHistory(prevBase) {
+function commitHistory(prevBase, label) {
   if (!state.doc) return;
   const next = snapshotDoc(state.doc);
   const base = prevBase || history.lastSnapshot;
+  const action = label || 'Edit';
   if (base && next !== base) {
-    history.undo.push(base);
+    history.undo.push({ snap: base, label: action });
     if (history.undo.length > MAX_HISTORY) history.undo.shift();
     history.redo.length = 0;
   }
@@ -313,18 +360,20 @@ function applyRestoredDoc(jsonText) {
 
 function performUndo() {
   if (!history.undo.length || !state.doc) return;
+  playUiClick();
   const current = snapshotDoc(state.doc);
   const prev = history.undo.pop();
-  history.redo.push(current);
-  applyRestoredDoc(prev);
+  history.redo.push({ snap: current, label: historyEntryLabel(prev) });
+  applyRestoredDoc(historyEntrySnap(prev));
 }
 
 function performRedo() {
   if (!history.redo.length || !state.doc) return;
+  playUiClick();
   const current = snapshotDoc(state.doc);
   const next = history.redo.pop();
-  history.undo.push(current);
-  applyRestoredDoc(next);
+  history.undo.push({ snap: current, label: historyEntryLabel(next) });
+  applyRestoredDoc(historyEntrySnap(next));
 }
 
 function api() {
@@ -335,6 +384,8 @@ function api() {
     setTab: (tab) => {
       state.tab = tab;
     },
+    getUiMode: () => state.uiMode || 'map',
+    setUiMode: (mode) => setUiMode(mode),
     getSelectedAreaId: () => state.areaId,
     getSelectedArea: () => state.doc.areas.find((row) => row.id === state.areaId) || null,
     selectArea: (id) => {
@@ -409,32 +460,45 @@ function api() {
     },
     getToolObjTeam: () => (state.toolObjTeam != null ? state.toolObjTeam : 1),
     getToolUnitTeam: () => (state.toolUnitTeam != null ? state.toolUnitTeam : 2),
+    getPlaceFilter: () => state.placeFilter || 'all',
+    /** Base Snap preference for Unit/Vehicle (blocks always snap). */
+    getPlaceSnap: () => !!state.placeSnap,
+    setPlaceSnap: (on) => {
+      state.placeSnap = !!on;
+      syncPlaceSnapUi();
+    },
     panelRoot: () => document.getElementById('editor-panel'),
     snapshot: () => snapshotDoc(state.doc),
-    commitHistory: (prevBase) => commitHistory(prevBase),
+    commitHistory: (prevBase, label) => commitHistory(prevBase, label),
     touch: (opts) => {
       if (state.doc) ensurePlayerSpawns(state.doc);
       writePageCache(state.doc);
       syncToolDropdownsIfChanged();
       if (!opts || !opts.skipHistory) {
-        commitHistory();
+        commitHistory(null, (opts && opts.historyLabel) || 'Edit');
       } else {
         refreshDirtyFlag();
       }
+      updateStatusBar();
     },
-    onViewState: ({ zoomPct }) => {
+    onViewState: (info) => {
+      const zoomPct = info && info.zoomPct;
       const resetBtn = document.getElementById('tool-zoom-reset');
-      if (resetBtn) resetBtn.textContent = zoomPct + '%';
+      if (resetBtn && zoomPct != null) resetBtn.textContent = zoomPct + '%';
+      updateStatusBar(info);
     },
+    playUiClick: () => playUiClick(),
+    playUiDenial: () => playUiDenial(),
+    rotateSelection: (stepRad) => rotateMapSelection(stepRad),
     paint: () => view.paint(),
     refreshPanel: () => {
       renderPanel(document.getElementById('editor-panel'), api());
       renderPlacedTray(document.getElementById('editor-placed-tray'), api());
       if (state.uiMode === 'objects') syncObjectsPreview();
     },
-    confirm: (message) => askConfirm(message),
-    alert: (message) => askAlert(message),
-    prompt: (message, def) => askPrompt(message, def),
+    confirm: (message, opts) => askConfirm(message, opts),
+    alert: (message, opts) => askAlert(message, opts),
+    prompt: (message, def, opts) => askPrompt(message, def, opts),
     toast: (message) => showToast(message),
   };
 }
@@ -466,8 +530,9 @@ function askNotice(message) {
 
 function askClear() {
   return askConfirm('Clear the map in this tab? The page cache will be removed.', {
-    title: 'New map',
-    okLabel: 'Clear',
+    title: 'Delete',
+    variant: 'danger',
+    okLabel: 'Delete',
     cancelLabel: 'Cancel',
   });
 }
@@ -482,7 +547,7 @@ async function confirmDiscardIfDirty(actionLabel) {
       '?',
     {
       title: 'Unsaved changes',
-      okLabel: 'Discard',
+      okLabel: 'Confirm',
       cancelLabel: 'Cancel',
     }
   );
@@ -554,8 +619,7 @@ async function doOpenMap(fromWork) {
   try {
     state.doc = fillSheets(parseMapFile(picked.text));
     writePageCache(state.doc);
-    state.areaId = '';
-    state.selectedPlacedIds = [];
+    clearEditorIdleSelection();
     state.spawnKey = '';
     state.rulesKey = 'rule';
     resetHistory();
@@ -584,37 +648,157 @@ async function doOpenMap(fromWork) {
       if (copy) copy.textContent = message;
       show('work');
     } else {
-      setCreateError(message);
       show('create');
+      setCreateError(message);
     }
   }
+}
+
+function updateStatusBar(viewInfo) {
+  const l3El = document.getElementById('editor-status-l3');
+  const toolEl = document.getElementById('editor-status-tool');
+  const selEl = document.getElementById('editor-status-sel');
+  const zoomEl = document.getElementById('editor-status-zoom');
+  if (l3El) {
+    const x = viewInfo && viewInfo.l3x != null ? viewInfo.l3x : '—';
+    const y = viewInfo && viewInfo.l3y != null ? viewInfo.l3y : '—';
+    l3El.textContent = 'L3: ' + x + ', ' + y;
+  }
+  if (toolEl) {
+    const mode = state.toolMode || 'area';
+    let tpl = '—';
+    if (mode === 'place-unit') tpl = state.toolUnitTemplate || '—';
+    else if (mode === 'place-obj') tpl = state.toolObjTemplate || '—';
+    toolEl.textContent = 'Tool: ' + mode + (tpl !== '—' ? ' · ' + tpl : '');
+  }
+  if (selEl) {
+    const n = (state.selectedPlacedIds && state.selectedPlacedIds.length) || 0;
+    const area = state.areaId ? 1 : 0;
+    selEl.textContent = n + area + ' selected';
+  }
+  if (zoomEl && viewInfo && viewInfo.zoomPct != null) {
+    zoomEl.textContent = viewInfo.zoomPct + '%';
+  }
+}
+
+function rotateMapSelection(stepRad) {
+  if (!state.doc || !stepRad) return false;
+  const ids = state.selectedPlacedIds || [];
+  if (!ids.length || !Array.isArray(state.doc.placedObjects)) return false;
+  const want = {};
+  for (let i = 0; i < ids.length; i++) want[ids[i]] = true;
+  let changed = false;
+  for (let i = 0; i < state.doc.placedObjects.length; i++) {
+    const inst = state.doc.placedObjects[i];
+    if (!inst || !want[inst.id]) continue;
+    const cur = inst.facingRad != null ? Number(inst.facingRad) : 0;
+    inst.facingRad = cur + stepRad;
+    // Normalize to (-PI, PI]
+    while (inst.facingRad > Math.PI) inst.facingRad -= Math.PI * 2;
+    while (inst.facingRad <= -Math.PI) inst.facingRad += Math.PI * 2;
+    changed = true;
+  }
+  if (!changed) return false;
+  api().touch({ historyLabel: 'Rotate' });
+  if (view && view.paint) view.paint();
+  renderPlacedTray(document.getElementById('editor-placed-tray'), api());
+  playUiClick();
+  return true;
+}
+
+function duplicateMapSelection() {
+  if (!state.doc) return false;
+  const L3 = 64;
+  let changed = false;
+  const newIds = [];
+  if (state.selectedPlacedIds.length && Array.isArray(state.doc.placedObjects)) {
+    const want = {};
+    for (let i = 0; i < state.selectedPlacedIds.length; i++) {
+      want[state.selectedPlacedIds[i]] = true;
+    }
+    const copies = [];
+    for (let i = 0; i < state.doc.placedObjects.length; i++) {
+      const src = state.doc.placedObjects[i];
+      if (!src || !want[src.id]) continue;
+      const copy = JSON.parse(JSON.stringify(src));
+      copy.id =
+        (src.kind === 'unit' ? 'unit_' : 'obj_') +
+        Date.now().toString(36) +
+        '_' +
+        Math.random().toString(36).slice(2, 6);
+      copy.x = (src.x || 0) + L3;
+      copy.y = (src.y || 0) + L3;
+      copies.push(copy);
+      newIds.push(copy.id);
+    }
+    if (copies.length) {
+      state.doc.placedObjects = state.doc.placedObjects.concat(copies);
+      changed = true;
+    }
+  }
+  if (state.areaId && Array.isArray(state.doc.areas)) {
+    const area = state.doc.areas.find((a) => a && a.id === state.areaId);
+    if (area) {
+      const copy = JSON.parse(JSON.stringify(area));
+      copy.id = 'area_' + Date.now().toString(36);
+      copy.x = (area.x || 0) + L3;
+      copy.y = (area.y || 0) + L3;
+      state.doc.areas.push(copy);
+      state.areaId = copy.id;
+      changed = true;
+    }
+  }
+  if (!changed) return false;
+  if (newIds.length) state.selectedPlacedIds = newIds;
+  api().touch({ historyLabel: 'Duplicate' });
+  if (view && view.paint) view.paint();
+  api().refreshPanel();
+  playUiClick();
+  return true;
+}
+
+function softLoadEditorAudio() {
+  fetch('data/pack/audio.json')
+    .then((res) => (res.ok ? res.json() : null))
+    .then((doc) => {
+      if (!doc) return;
+      installAudioPack(doc);
+      warmSfxPool();
+      unlockAudio();
+    })
+    .catch(() => {});
 }
 
 function updateTrayUi() {
   const work = document.getElementById('screen-work');
   const panelTray = document.getElementById('editor-panel-tray');
   const panelToggle = document.getElementById('editor-panel-toggle');
-  const toolsTray = document.getElementById('editor-tools-tray');
-  const toolsToggle = document.getElementById('editor-tools-toggle');
+  const flyout = document.getElementById('tool-flyout');
   const placedTray = document.getElementById('editor-placed-tray');
+  const mapMode = state.uiMode === 'map';
 
-  if (panelTray) panelTray.classList.toggle('is-collapsed', !state.panelOpen);
+  // Map mode: no right TABS panel tray — Tool Palette + Flyout + Inspector only.
+  if (panelTray) {
+    panelTray.hidden = mapMode;
+    panelTray.classList.toggle('is-collapsed', !state.panelOpen || mapMode);
+  }
   if (panelToggle) {
-    panelToggle.setAttribute('aria-expanded', state.panelOpen ? 'true' : 'false');
+    panelToggle.hidden = mapMode;
+    panelToggle.setAttribute(
+      'aria-expanded',
+      !mapMode && state.panelOpen ? 'true' : 'false'
+    );
     const glyph = panelToggle.querySelector('.handle-glyph');
     if (glyph) glyph.textContent = state.panelOpen ? '›' : '‹';
   }
 
-  if (toolsTray) toolsTray.classList.toggle('is-collapsed', !state.toolsOpen);
-  if (toolsToggle) {
-    toolsToggle.setAttribute('aria-expanded', state.toolsOpen ? 'true' : 'false');
-    const glyph = toolsToggle.querySelector('.handle-glyph');
-    if (glyph) glyph.textContent = state.toolsOpen ? '⌄' : '⌃';
+  if (flyout && !state.toolsOpen) {
+    flyout.hidden = true;
   }
 
   if (work) {
     work.classList.toggle('has-tools-open', state.toolsOpen);
-    work.classList.toggle('panel-collapsed', !state.panelOpen);
+    work.classList.toggle('panel-collapsed', mapMode || !state.panelOpen);
     work.classList.toggle('map-grid-hidden', !state.showGrid);
   }
   if (placedTray) {
@@ -624,6 +808,46 @@ function updateTrayUi() {
   if (view && typeof view.syncInsets === 'function') view.syncInsets();
 }
 
+/** Swap palette glyphs for UI_Icon_* from UI_Catalog when available. */
+function applyPaletteUiIcons() {
+  const map = [
+    ['tool-mode-select', 'UI_Icon_Select'],
+    ['tool-obj-preview', 'UI_Icon_Block'],
+    ['tool-unit-preview', 'UI_Icon_Unit'],
+    ['tool-vehicle-preview', 'UI_Icon_Vehicle'],
+    ['tool-mode-area', 'UI_Icon_Area'],
+  ];
+  for (let i = 0; i < map.length; i++) {
+    const btn = document.getElementById(map[i][0]);
+    const node = getUiCatalogNode(map[i][1]);
+    if (!btn || !node) continue;
+    let glyph = btn.querySelector('.palette-glyph');
+    if (!glyph) continue;
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    svg.setAttribute('viewBox', '-16 -16 32 32');
+    svg.setAttribute('width', '20');
+    svg.setAttribute('height', '20');
+    svg.setAttribute('aria-hidden', 'true');
+    // Clone children except SizeView plate.
+    const kids = node.childNodes;
+    for (let k = 0; k < kids.length; k++) {
+      const child = kids[k];
+      if (child.nodeType !== 1) continue;
+      if (child.id === 'SizeView') continue;
+      svg.appendChild(child.cloneNode(true));
+    }
+    glyph.replaceChildren(svg);
+  }
+}
+
+function activeFlyoutKind() {
+  const mode = state.toolMode || 'select';
+  if (mode === 'place-obj' && state.placeFilter !== 'vehicle') return 'block';
+  if (mode === 'place-unit' && state.placeFilter === 'vehicle') return 'vehicle';
+  if (mode === 'place-unit') return 'unit';
+  return '';
+}
+
 function updateToolUi() {
   const mode = state.toolMode || 'area';
   const btnArea = document.getElementById('tool-mode-area');
@@ -631,8 +855,6 @@ function updateToolUi() {
   const btnBlock = document.getElementById('tool-obj-preview');
   const btnUnit = document.getElementById('tool-unit-preview');
   const btnVehicle = document.getElementById('tool-vehicle-preview');
-  const slotObj = document.getElementById('tool-slot-obj');
-  const slotUnit = document.getElementById('tool-slot-unit');
 
   if (btnArea) btnArea.classList.toggle('is-active', mode === 'area');
   if (btnSelect) btnSelect.classList.toggle('is-active', mode === 'select');
@@ -655,8 +877,7 @@ function updateToolUi() {
         state.placeFilter === 'vehicle'
     );
   }
-  if (slotObj) slotObj.classList.toggle('is-active', mode === 'place-obj');
-  if (slotUnit) slotUnit.classList.toggle('is-active', mode === 'place-unit');
+  syncToolFlyout();
 }
 
 function closeAllMenus() {
@@ -679,28 +900,8 @@ function reparentEditorPanel(slotId) {
 }
 
 function syncObjectsPreview() {
-  const body = document.getElementById('editor-objects-preview-body');
-  const tray = document.getElementById('editor-placed-tray');
-  const placed = document.getElementById('editor-placed-panel');
-  if (!body) return;
-  body.replaceChildren();
-  if (state.uiMode !== 'objects') return;
-  const note = document.createElement('p');
-  note.className = 'editor-note';
-  if (placed && placed.childNodes.length) {
-    // Mirror trail/preview nodes into Objects Live Preview column.
-    for (let i = 0; i < placed.childNodes.length; i++) {
-      body.appendChild(placed.childNodes[i].cloneNode(true));
-    }
-    note.textContent = 'Live preview (from inspector trail).';
-    body.appendChild(note);
-  } else {
-    note.textContent = 'Select a catalog record — preview appears in the inspector trail and here.';
-    body.appendChild(note);
-  }
-  if (tray) {
-    /* trail stays available when returning to Map */
-  }
+  // Settings Live Preview only — never clone #editor-placed-panel (Trail).
+  syncObjectsLivePreview(api());
 }
 
 /**
@@ -714,55 +915,65 @@ function setUiMode(mode) {
   const work = document.getElementById('screen-work');
   if (work) work.dataset.mode = next;
 
-  const panes = ['map', 'objects', 'rules'];
-  for (let i = 0; i < panes.length; i++) {
-    const pane = document.getElementById('editor-mode-pane-' + panes[i]);
-    const tab = document.getElementById('editor-mode-' + panes[i]);
-    const on = panes[i] === next;
-    if (pane) {
-      pane.hidden = !on;
-      pane.classList.toggle('is-active', on);
-    }
+  // Top bar mode tabs
+  const modeIds = ['map', 'objects', 'rules'];
+  for (let i = 0; i < modeIds.length; i++) {
+    const tab = document.getElementById('editor-mode-' + modeIds[i]);
+    const on = modeIds[i] === next;
     if (tab) {
       tab.classList.toggle('is-active', on);
       tab.setAttribute('aria-selected', on ? 'true' : 'false');
     }
   }
 
-  let slot = 'editor-panel-slot-map';
-  if (next === 'objects') slot = 'editor-panel-slot-objects';
-  if (next === 'rules') slot = 'editor-panel-slot-rules';
-  const panel = reparentEditorPanel(slot);
+  // Map is always the backdrop; Objects/Rules open as window panels over it.
+  syncOverlayWindows(next, { onCloseToMap: () => setUiMode('map') });
+
+  // Mode switch: wipe trailClaim + Trail panel so nothing stale leaks across modes.
+  clearTrailPreview();
+  releaseTrailClaim('settings', api());
+  releaseTrailClaim('tools', api());
+
+  let panel = document.getElementById('editor-panel');
+  // Objects/Rules render into workspace hosts; #editor-panel stays a hidden logical root.
+  if (panel) panel.hidden = true;
+  if (next === 'objects' || next === 'rules') {
+    mountWorkspaceSplit(next);
+  }
 
   const tabNow = state.tab || 'area';
   if (next === 'rules') {
-    state.tab = 'rules';
-  } else if (next === 'objects') {
-    if (
-      tabNow === 'rules' ||
-      tabNow === 'area' ||
-      tabNow === 'spawn'
-    ) {
-      state.tab = 'unit';
-    }
-  } else if (next === 'map') {
     if (tabNow !== 'area' && tabNow !== 'spawn' && tabNow !== 'rules') {
-      // Keep object sheet tab so Map panel can still edit if opened; prefer area.
-      state.tab = 'area';
+      state.tab = 'rules';
+    }
+  } else if (next === 'objects') {
+    if (!isObjectsModeTabId(tabNow)) {
+      state.tab = 'unit';
     }
   }
 
-  if (panel && state.doc) {
+  if (panel && state.doc && next !== 'map') {
     renderPanel(panel, api());
+  }
+  if (state.doc) {
     renderPlacedTray(document.getElementById('editor-placed-tray'), api());
   }
   syncObjectsPreview();
   updateTrayUi();
-  if (view && typeof view.paint === 'function' && next === 'map') {
+  if (view && typeof view.paint === 'function') {
     view.paint();
     if (typeof view.syncInsets === 'function') view.syncInsets();
   }
   closeAllMenus();
+}
+
+function isObjectsModeTabId(tabId) {
+  return (
+    tabId === 'unit' ||
+    tabId === 'weapon' ||
+    tabId === 'skill' ||
+    String(tabId || '').indexOf('item:') === 0
+  );
 }
 
 function deleteSelection() {
@@ -825,22 +1036,54 @@ function toolUnitIds(doc) {
   return nonPendingIds(doc && doc.units).concat(toolVehicleIds(doc));
 }
 
+let flyoutTooltipEl = null;
+
+function ensureFlyoutTooltip() {
+  if (flyoutTooltipEl) return flyoutTooltipEl;
+  flyoutTooltipEl = document.createElement('div');
+  flyoutTooltipEl.id = 'tool-flyout-tooltip';
+  flyoutTooltipEl.className = 'tool-flyout-tooltip';
+  flyoutTooltipEl.hidden = true;
+  document.body.appendChild(flyoutTooltipEl);
+  return flyoutTooltipEl;
+}
+
+function showFlyoutTooltip(text, clientX, clientY) {
+  const tip = ensureFlyoutTooltip();
+  tip.textContent = text || '';
+  tip.hidden = !text;
+  if (!text) return;
+  tip.style.left = Math.round(clientX + 14) + 'px';
+  tip.style.top = Math.round(clientY + 14) + 'px';
+}
+
+function hideFlyoutTooltip() {
+  if (flyoutTooltipEl) flyoutTooltipEl.hidden = true;
+}
+
+/** Event-driven: clear hover trail/live preview back to selected record. */
+function clearHoverPreviewClaims() {
+  hideFlyoutTooltip();
+  releaseTrailClaim('tools', api());
+  releaseTrailClaim('settings', api());
+  if (state.uiMode === 'objects') syncObjectsLivePreview(api());
+  else clearTrailPreview();
+}
+
 function refreshTrailFromTools() {
   releaseTrailClaim('tools', api());
 }
 
 function refreshSlotPreview(kind, overrideId) {
-  const el = document.getElementById(kind === 'unit' ? 'tool-unit-preview' : 'tool-obj-preview');
-  const templateId = overrideId || (kind === 'unit' ? state.toolUnitTemplate : state.toolObjTemplate);
-  // Palette buttons keep glyph/label — thumbnails go to trail / Live Preview only.
-  if (el && !el.classList.contains('palette-btn')) {
-    renderTemplateThumb(el, state.doc, state.pack, kind, templateId);
-  }
+  const previewKind = kind === 'object' || kind === 'block' ? 'object' : 'unit';
+  const templateId =
+    overrideId ||
+    (previewKind === 'unit' ? state.toolUnitTemplate : state.toolObjTemplate);
   if (overrideId) {
     renderCatalogTrailPreview(
       document.getElementById('editor-placed-tray'),
       api(),
-      kind,
+      previewKind,
       overrideId,
       'tools'
     );
@@ -850,61 +1093,140 @@ function refreshSlotPreview(kind, overrideId) {
   if (state.uiMode === 'objects') syncObjectsPreview();
 }
 
-function closeToolPickers(exceptKind) {
-  const objMenu = document.getElementById('tool-obj-menu');
-  const objBtn = document.getElementById('tool-obj-picker-btn');
-  const unitMenu = document.getElementById('tool-unit-menu');
-  const unitBtn = document.getElementById('tool-unit-picker-btn');
-  if (exceptKind !== 'object' && objMenu && !objMenu.hidden) {
-    objMenu.hidden = true;
-    if (objBtn) objBtn.setAttribute('aria-expanded', 'false');
-    releaseTrailClaim('tools', api());
-    refreshSlotPreview('object');
+function closeToolFlyout() {
+  const flyout = document.getElementById('tool-flyout');
+  if (flyout) flyout.hidden = true;
+  hideFlyoutTooltip();
+  clearHoverPreviewClaims();
+}
+
+function closeToolPickers() {
+  // Legacy name — flyout stays open until × / Select / Area / toggle off.
+  hideFlyoutTooltip();
+}
+
+function flyoutIdsForKind(kind) {
+  if (kind === 'block') return toolObjectIds(state.doc);
+  if (kind === 'vehicle') return toolVehicleIds(state.doc);
+  if (kind === 'unit') {
+    return nonPendingIds(state.doc && state.doc.units);
   }
-  if (exceptKind !== 'unit' && unitMenu && !unitMenu.hidden) {
-    unitMenu.hidden = true;
-    if (unitBtn) unitBtn.setAttribute('aria-expanded', 'false');
-    releaseTrailClaim('tools', api());
-    refreshSlotPreview('unit');
+  return [];
+}
+
+function applyFlyoutTileSize(px) {
+  const size = Math.max(40, Math.min(96, Math.round(Number(px) || 56)));
+  state.flyoutTileSize = size;
+  const grid = document.getElementById('tool-flyout-grid');
+  if (grid) grid.style.setProperty('--flyout-tile-size', size + 'px');
+}
+
+function syncPlaceSnapUi() {
+  const snapBtn = document.getElementById('tool-place-snap');
+  const freeBtn = document.getElementById('tool-place-free');
+  if (snapBtn) snapBtn.classList.toggle('is-on', !!state.placeSnap);
+  if (freeBtn) freeBtn.classList.toggle('is-on', !state.placeSnap);
+}
+
+function fillToolFlyoutGrid(kind) {
+  const grid = document.getElementById('tool-flyout-grid');
+  if (!grid) return;
+  applyFlyoutTileSize(state.flyoutTileSize);
+  const ids = flyoutIdsForKind(kind);
+  const selected =
+    kind === 'block' ? state.toolObjTemplate || '' : state.toolUnitTemplate || '';
+  const thumbKind = kind === 'block' ? 'object' : 'unit';
+  grid.replaceChildren();
+
+  const appendCell = (id, label) => {
+    const cell = document.createElement('button');
+    cell.type = 'button';
+    cell.className =
+      'tool-flyout-cell' +
+      (id === selected ? ' is-selected' : '') +
+      (!id ? ' is-empty' : '');
+    cell.setAttribute('role', 'option');
+    cell.setAttribute('aria-selected', id === selected ? 'true' : 'false');
+    cell.dataset.id = id;
+    cell.dataset.label = (label || '').toLowerCase();
+    cell.title = label;
+    if (!id) cell.textContent = '—';
+    else {
+      renderTemplateThumb(cell, state.doc, state.pack, thumbKind, id);
+    }
+    cell.addEventListener('pointerenter', (ev) => {
+      showFlyoutTooltip(label, ev.clientX, ev.clientY);
+      if (id) refreshSlotPreview(thumbKind, id);
+      else clearHoverPreviewClaims();
+    });
+    cell.addEventListener('pointermove', (ev) => {
+      if (!cell.matches(':hover')) return;
+      showFlyoutTooltip(label, ev.clientX, ev.clientY);
+    });
+    cell.addEventListener('pointerleave', () => {
+      hideFlyoutTooltip();
+      clearHoverPreviewClaims();
+    });
+    cell.addEventListener('click', () => {
+      playUiClick();
+      if (kind === 'block') state.toolObjTemplate = id;
+      else state.toolUnitTemplate = id;
+      fillToolFlyoutGrid(kind);
+      clearHoverPreviewClaims();
+      refreshSlotPreview(thumbKind);
+      updateStatusBar();
+      if (view && typeof view.paint === 'function') view.paint();
+    });
+    grid.appendChild(cell);
+  };
+
+  appendCell('', '—');
+  for (let i = 0; i < ids.length; i++) {
+    appendCell(ids[i], formatCatalogId(ids[i]));
+  }
+  if ((kind === 'vehicle' || kind === 'unit' || kind === 'block') && !ids.length) {
+    const note = document.createElement('p');
+    note.className = 'tool-flyout-empty-note';
+    note.textContent =
+      kind === 'vehicle'
+        ? 'No Vehicle records yet — add one under Objects, or leave as —.'
+        : kind === 'unit'
+          ? 'No Unit records yet — add one under Objects, or leave as —.'
+          : 'No Block / structure records yet — add one under Objects, or leave as —.';
+    grid.appendChild(note);
   }
 }
 
-function fillToolPicker(kind, ids, currentId) {
-  const btn = document.getElementById(kind === 'unit' ? 'tool-unit-picker-btn' : 'tool-obj-picker-btn');
-  const menu = document.getElementById(kind === 'unit' ? 'tool-unit-menu' : 'tool-obj-menu');
-  if (btn) btn.textContent = currentId ? formatCatalogId(currentId) : '—';
-  if (!menu) return;
-  menu.replaceChildren();
-  for (let i = 0; i < ids.length; i++) {
-    const id = ids[i];
-    const opt = document.createElement('button');
-    opt.type = 'button';
-    opt.className = 'tool-picker-item' + (id === currentId ? ' is-selected' : '');
-    opt.setAttribute('role', 'option');
-    opt.setAttribute('aria-selected', id === currentId ? 'true' : 'false');
-    opt.dataset.id = id;
-    opt.textContent = formatCatalogId(id);
-    opt.addEventListener('pointerenter', () => {
-      refreshSlotPreview(kind, id);
-    });
-    opt.addEventListener('focus', () => {
-      refreshSlotPreview(kind, id);
-    });
-    opt.addEventListener('click', () => {
-      if (kind === 'unit') {
-        state.toolUnitTemplate = id;
-      } else {
-        state.toolObjTemplate = id;
-      }
-      fillToolPicker(kind, ids, id);
-      menu.hidden = true;
-      if (btn) btn.setAttribute('aria-expanded', 'false');
-      releaseTrailClaim('tools', api());
-      refreshSlotPreview(kind);
-      switchTool(kind === 'unit' ? 'place-unit' : 'place-obj');
-    });
-    menu.appendChild(opt);
+function syncToolFlyout() {
+  const flyout = document.getElementById('tool-flyout');
+  if (!flyout) return;
+  const kind = activeFlyoutKind();
+  if (!kind || !state.toolsOpen || state.uiMode !== 'map') {
+    flyout.hidden = true;
+    hideFlyoutTooltip();
+    return;
   }
+  const title = document.getElementById('tool-flyout-title');
+  if (title) {
+    title.textContent =
+      kind === 'block' ? 'Block' : kind === 'vehicle' ? 'Vehicle' : 'Unit';
+  }
+  const teamObj = document.getElementById('tool-flyout-team-obj-wrap');
+  const teamUnit = document.getElementById('tool-flyout-team-unit-wrap');
+  const snapWrap = document.getElementById('tool-flyout-snap-wrap');
+  if (teamObj) teamObj.hidden = kind !== 'block';
+  if (teamUnit) teamUnit.hidden = kind === 'block';
+  if (snapWrap) snapWrap.hidden = kind === 'block';
+  syncPlaceSnapUi();
+  flyout.hidden = false;
+  fillToolFlyoutGrid(kind);
+}
+
+/** @deprecated Compat for syncToolDropdowns — rebuilds flyout grid. */
+function fillToolPicker(kind, ids, currentId) {
+  if (kind === 'unit') state.toolUnitTemplate = currentId || state.toolUnitTemplate || '';
+  else state.toolObjTemplate = currentId || state.toolObjTemplate || '';
+  if (activeFlyoutKind()) fillToolFlyoutGrid(activeFlyoutKind());
 }
 
 function packTeamsFallback() {
@@ -979,11 +1301,12 @@ function syncToolDropdowns() {
     .join(',');
   lastDropdownSig = itemIds.join(',') + '|' + unitIds.join(',') + '|t:' + teamIds;
 
-  if (!state.toolObjTemplate || itemIds.indexOf(state.toolObjTemplate) < 0) {
-    state.toolObjTemplate = itemIds[0] || '';
+  // Event-driven: clear stale picks only — never auto-select ids[0].
+  if (state.toolObjTemplate && itemIds.indexOf(state.toolObjTemplate) < 0) {
+    state.toolObjTemplate = '';
   }
-  if (!state.toolUnitTemplate || unitIds.indexOf(state.toolUnitTemplate) < 0) {
-    state.toolUnitTemplate = unitIds[0] || '';
+  if (state.toolUnitTemplate && unitIds.indexOf(state.toolUnitTemplate) < 0) {
+    state.toolUnitTemplate = '';
   }
 
   fillToolPicker('object', itemIds, state.toolObjTemplate);
@@ -991,6 +1314,19 @@ function syncToolDropdowns() {
   refreshSlotPreview('object');
   refreshSlotPreview('unit');
   syncToolTeamSelects();
+  syncToolFlyout();
+}
+
+/** Reset sheet / tool / placed / trail until the user clicks something. */
+function clearEditorIdleSelection() {
+  state.sheetIds = { unitId: '', weaponId: '', itemId: '', skillId: '' };
+  state.toolObjTemplate = '';
+  state.toolUnitTemplate = '';
+  state.selectedPlacedIds = [];
+  state.areaId = '';
+  clearTrailPreview();
+  releaseTrailClaim('settings', api());
+  releaseTrailClaim('tools', api());
 }
 
 function openWork() {
@@ -1019,24 +1355,60 @@ function switchTool(mode) {
   view.paint();
 }
 
-function wirePicker(kind) {
-  const picker = document.getElementById(kind === 'unit' ? 'tool-unit-picker' : 'tool-obj-picker');
-  const btn = document.getElementById(kind === 'unit' ? 'tool-unit-picker-btn' : 'tool-obj-picker-btn');
-  const menu = document.getElementById(kind === 'unit' ? 'tool-unit-menu' : 'tool-obj-menu');
-  if (!picker || !btn || !menu) return;
-
-  btn.addEventListener('click', (event) => {
-    event.stopPropagation();
-    const nextOpen = menu.hidden;
-    closeToolPickers(kind);
-    menu.hidden = !nextOpen;
-    btn.setAttribute('aria-expanded', nextOpen ? 'true' : 'false');
-    if (!nextOpen) refreshSlotPreview(kind);
-  });
-
-  menu.addEventListener('pointerleave', () => {
-    releaseTrailClaim('tools', api());
-  });
+function bindToolFlyout() {
+  const closeBtn = document.getElementById('tool-flyout-close');
+  const search = document.getElementById('tool-flyout-search');
+  const grid = document.getElementById('tool-flyout-grid');
+  const snapBtn = document.getElementById('tool-place-snap');
+  const freeBtn = document.getElementById('tool-place-free');
+  if (closeBtn) {
+    closeBtn.addEventListener('click', () => {
+      playUiClick();
+      closeToolFlyout();
+    });
+  }
+  if (search) {
+    search.addEventListener('input', () => {
+      const q = String(search.value || '').trim().toLowerCase();
+      const cells = document.querySelectorAll('#tool-flyout-grid .tool-flyout-cell');
+      for (let i = 0; i < cells.length; i++) {
+        const el = cells[i];
+        const id = el.dataset.id || '';
+        const label = el.dataset.label || '';
+        el.hidden = !!(q && id && id.toLowerCase().indexOf(q) < 0 && label.indexOf(q) < 0);
+      }
+    });
+  }
+  if (grid) {
+    applyFlyoutTileSize(state.flyoutTileSize);
+    grid.addEventListener(
+      'wheel',
+      (event) => {
+        if (!event.ctrlKey) return;
+        event.preventDefault();
+        const step = event.deltaY > 0 ? -4 : 4;
+        applyFlyoutTileSize((state.flyoutTileSize || 56) + step);
+      },
+      { passive: false }
+    );
+  }
+  if (snapBtn) {
+    snapBtn.addEventListener('click', () => {
+      playUiClick();
+      state.placeSnap = true;
+      syncPlaceSnapUi();
+      if (view && typeof view.paint === 'function') view.paint();
+    });
+  }
+  if (freeBtn) {
+    freeBtn.addEventListener('click', () => {
+      playUiClick();
+      state.placeSnap = false;
+      syncPlaceSnapUi();
+      if (view && typeof view.paint === 'function') view.paint();
+    });
+  }
+  syncPlaceSnapUi();
 }
 
 function bindMenubar() {
@@ -1077,6 +1449,8 @@ function bindMenubar() {
         state.toolsOpen = !state.toolsOpen;
         writeTrayPrefs();
         updateTrayUi();
+        if (state.toolsOpen && activeFlyoutKind()) syncToolFlyout();
+        else closeToolFlyout();
       } else if (action === 'toggle-grid') {
         state.showGrid = !state.showGrid;
         updateTrayUi();
@@ -1104,6 +1478,7 @@ function bindMenubar() {
     modeSwitch.addEventListener('click', (event) => {
       const tab = event.target && event.target.closest && event.target.closest('[data-ui-mode]');
       if (!tab) return;
+      playUiSelect();
       setUiMode(tab.getAttribute('data-ui-mode'));
     });
   }
@@ -1121,6 +1496,7 @@ function bindMenubar() {
 
 function bindWork() {
   bindMenubar();
+  bindToolFlyout();
 
   const btnArea = document.getElementById('tool-mode-area');
   const btnSelect = document.getElementById('tool-mode-select');
@@ -1136,46 +1512,82 @@ function bindWork() {
   const btnZoomOut = document.getElementById('tool-zoom-out');
   const btnZoomReset = document.getElementById('tool-zoom-reset');
   const btnPanelToggle = document.getElementById('editor-panel-toggle');
-  const btnToolsToggle = document.getElementById('editor-tools-toggle');
 
   if (btnArea) btnArea.addEventListener('click', () => {
-    closeToolPickers();
+    playUiClick();
     state.placeFilter = 'all';
     switchTool('area');
+    closeToolFlyout();
+    updateStatusBar();
   });
   if (btnSelect) btnSelect.addEventListener('click', () => {
-    closeToolPickers();
+    playUiClick();
     state.placeFilter = 'all';
     switchTool('select');
+    closeToolFlyout();
+    updateStatusBar();
   });
   if (btnObjPreview) btnObjPreview.addEventListener('click', () => {
-    closeToolPickers();
+    playUiClick();
+    const flyout = document.getElementById('tool-flyout');
+    const already =
+      state.toolMode === 'place-obj' &&
+      state.placeFilter !== 'vehicle' &&
+      flyout &&
+      !flyout.hidden;
+    if (already) {
+      closeToolFlyout();
+      return;
+    }
+    state.toolsOpen = true;
     state.placeFilter = 'block';
     switchTool('place-obj');
+    syncToolDropdowns();
+    updateStatusBar();
   });
   if (btnUnitPreview) btnUnitPreview.addEventListener('click', () => {
-    closeToolPickers();
+    playUiClick();
+    const flyout = document.getElementById('tool-flyout');
+    const already =
+      state.toolMode === 'place-unit' &&
+      state.placeFilter !== 'vehicle' &&
+      flyout &&
+      !flyout.hidden;
+    if (already) {
+      closeToolFlyout();
+      return;
+    }
+    state.toolsOpen = true;
     state.placeFilter = 'all';
-    // Prefer a non-vehicle unit template when available.
-    const units = nonPendingIds(state.doc && state.doc.units);
-    if (units.length) state.toolUnitTemplate = units[0];
+    if (state.toolUnitTemplate) {
+      const units = nonPendingIds(state.doc && state.doc.units);
+      if (units.indexOf(state.toolUnitTemplate) < 0) state.toolUnitTemplate = '';
+    }
     switchTool('place-unit');
     syncToolDropdowns();
+    updateStatusBar();
   });
   if (btnVehicle) btnVehicle.addEventListener('click', () => {
-    closeToolPickers();
+    playUiClick();
+    const flyout = document.getElementById('tool-flyout');
+    const already =
+      state.toolMode === 'place-unit' &&
+      state.placeFilter === 'vehicle' &&
+      flyout &&
+      !flyout.hidden;
+    if (already) {
+      closeToolFlyout();
+      return;
+    }
     state.placeFilter = 'vehicle';
     const vehicles = toolVehicleIds(state.doc);
-    if (vehicles.length) {
-      state.toolUnitTemplate = vehicles[0];
-      switchTool('place-unit');
-      syncToolDropdowns();
-    } else {
-      askAlert('No Vehicle records in this map yet — add one under Objects.', {
-        title: 'Vehicle',
-      });
-      updateToolUi();
+    if (vehicles.indexOf(state.toolUnitTemplate) < 0) {
+      state.toolUnitTemplate = '';
     }
+    state.toolsOpen = true;
+    switchTool('place-unit');
+    syncToolDropdowns();
+    updateStatusBar();
   });
 
   if (objTeam) {
@@ -1189,13 +1601,21 @@ function bindWork() {
     });
   }
 
-  wirePicker('object');
-  wirePicker('unit');
-
   window.addEventListener('pointerdown', (event) => {
     const target = event.target;
-    if (target && target.closest && target.closest('.tool-picker')) return;
-    closeToolPickers();
+    if (!target || !target.closest) return;
+    if (target.closest('#tool-flyout') || target.closest('.tool-picker') || target.closest('.tool-picker-menu')) {
+      return;
+    }
+    // Outside list/picker: clear hover preview (keep flyout open).
+    clearHoverPreviewClaims();
+  });
+
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape') {
+      clearHoverPreviewClaims();
+      hideFlyoutTooltip();
+    }
   });
 
   if (btnUndo) btnUndo.addEventListener('click', performUndo);
@@ -1207,14 +1627,6 @@ function bindWork() {
   if (btnPanelToggle) {
     btnPanelToggle.addEventListener('click', () => {
       state.panelOpen = !state.panelOpen;
-      writeTrayPrefs();
-      updateTrayUi();
-    });
-  }
-
-  if (btnToolsToggle) {
-    btnToolsToggle.addEventListener('click', () => {
-      state.toolsOpen = !state.toolsOpen;
       writeTrayPrefs();
       updateTrayUi();
     });
@@ -1387,8 +1799,7 @@ function bindWork() {
     clearPageCache();
     clearFileSession();
     state.doc = null;
-    state.areaId = '';
-    state.selectedPlacedIds = [];
+    clearEditorIdleSelection();
     state.spawnKey = '';
     state.rulesKey = 'rule';
     resetHistory();
@@ -1458,6 +1869,17 @@ function bindWork() {
         doOpenMap(true);
         return;
       }
+      if (key === 'd') {
+        event.preventDefault();
+        if (state.uiMode === 'map') duplicateMapSelection();
+        return;
+      }
+    }
+
+    if ((event.key === 'r' || event.key === 'R') && state.uiMode === 'map') {
+      event.preventDefault();
+      rotateMapSelection(event.shiftKey ? Math.PI / 4 : Math.PI / 2);
+      return;
     }
 
     if (event.key === 'F3') {
@@ -1586,6 +2008,13 @@ async function runLoading(opts) {
         console.warn('[editor] art catalog warnings:', warns);
         setCreateError(msg);
       }
+      setProgress(96, 'UI theme swatches…');
+      await loadUiThemeCatalog({ themeId: themeId || ACTIVE_THEME, force: true });
+      applyPaletteUiIcons();
+    } else {
+      // Soft load UI chrome even before Create confirms full theme art.
+      await loadUiThemeCatalog({ themeId: themeId || ACTIVE_THEME });
+      applyPaletteUiIcons();
     }
     setProgress(100, 'Ready');
   } catch (err) {
@@ -1679,15 +2108,10 @@ function setCreateError(message) {
 
 function syncResumeDraftUi() {
   const btn = document.getElementById('editor-resume-draft');
-  const hint = document.getElementById('editor-resume-hint');
   if (!btn) return;
   const meta = peekPageCacheMeta();
   if (!meta || !hasPageCache()) {
     btn.hidden = true;
-    if (hint) {
-      hint.hidden = true;
-      hint.textContent = '';
-    }
     return;
   }
   btn.hidden = false;
@@ -1696,11 +2120,28 @@ function syncResumeDraftUi() {
       ? ' · ' + meta.pathCols + '×' + meta.pathRows
       : '';
   btn.textContent = 'Resume · ' + (meta.name || 'draft') + size;
-  if (hint) {
-    hint.hidden = false;
-    hint.textContent =
-      'A cached draft is on this browser. Resume opens it, or Create / Import starts fresh (New map clears the draft).';
+}
+
+function syncCreateSectorPreview() {
+  const grid = document.getElementById('editor-create-sector-grid');
+  const meta = document.getElementById('editor-create-sector-meta');
+  const colsEl = document.getElementById('editor-cols');
+  const rowsEl = document.getElementById('editor-rows');
+  if (!grid) return;
+  const cols = Math.max(1, Math.min(8, Number(colsEl && colsEl.value) || 3));
+  const rows = Math.max(1, Math.min(8, Number(rowsEl && rowsEl.value) || 3));
+  grid.style.setProperty('--grid-cols', String(cols));
+  grid.style.setProperty('--grid-rows', String(rows));
+  grid.style.gridTemplateColumns = 'repeat(' + cols + ', 1fr)';
+  grid.style.gridTemplateRows = 'repeat(' + rows + ', 1fr)';
+  grid.replaceChildren();
+  const total = cols * rows;
+  for (let i = 0; i < total; i++) {
+    const cell = document.createElement('div');
+    cell.className = 'editor-create-sector-cell';
+    grid.appendChild(cell);
   }
+  if (meta) meta.textContent = total + ' SECTORS TOTAL';
 }
 
 async function tryOpenCachedDraft() {
@@ -1712,20 +2153,19 @@ async function tryOpenCachedDraft() {
     (themeSel && themeSel.value) ||
     'ColdWar';
   if (!isThemeUsable(themeId)) {
+    show('create');
     setCreateError(
       (themeFailures[themeId] && themeFailures[themeId].reason) ||
         'Draft theme "' + themeId + '" is locked/incomplete — pick another theme or clear draft.'
     );
     syncCreateGate();
-    show('create');
     return false;
   }
   try {
     await runLoading({ themeArt: true, themeId, force: !packArtCatalogsReady(state.pack) });
     state.doc = fillSheets(cached);
     if (!state.doc.themeId) state.doc.themeId = themeId;
-    state.areaId = '';
-    state.selectedPlacedIds = [];
+    clearEditorIdleSelection();
     state.spawnKey = '';
     state.rulesKey = 'rule';
     writePageCache(state.doc);
@@ -1740,8 +2180,8 @@ async function tryOpenCachedDraft() {
     const msg = err && err.message ? err.message : String(err);
     console.error('[editor] resume draft failed', err);
     markThemeFailed(themeId, msg);
-    setCreateError(msg);
     show('create');
+    setCreateError(msg);
     syncCreateGate();
     return false;
   }
@@ -1769,8 +2209,7 @@ async function importMapFromFile(file, opts = {}) {
     const text = await file.text();
     state.doc = fillSheets(parseMapFile(text));
     writePageCache(state.doc);
-    state.areaId = '';
-    state.selectedPlacedIds = [];
+    clearEditorIdleSelection();
     state.spawnKey = '';
     state.rulesKey = 'rule';
     resetHistory();
@@ -1800,8 +2239,8 @@ async function importMapFromFile(file, opts = {}) {
       document.getElementById('editor-copy').textContent = message;
       show('work');
     } else {
-      setCreateError(message);
       show('create');
+      setCreateError(message);
     }
   }
 }
@@ -1846,6 +2285,12 @@ function bindCreate() {
   const rows = document.getElementById('editor-rows');
   cols.max = String(MAX_SIDE);
   rows.max = String(MAX_SIDE);
+  const onSectorChange = () => syncCreateSectorPreview();
+  cols.addEventListener('input', onSectorChange);
+  cols.addEventListener('change', onSectorChange);
+  rows.addEventListener('input', onSectorChange);
+  rows.addEventListener('change', onSectorChange);
+  syncCreateSectorPreview();
 
   const resumeBtn = document.getElementById('editor-resume-draft');
   if (resumeBtn) {
@@ -1863,8 +2308,8 @@ function bindCreate() {
           syncCreateGate();
         }
       } catch (err) {
-        setCreateError(err.message || String(err));
         show('create');
+        setCreateError(err.message || String(err));
         syncCreateGate();
       }
     });
@@ -1915,8 +2360,7 @@ function bindCreate() {
         });
       }
       state.doc.themeId = themeId;
-      state.areaId = '';
-      state.selectedPlacedIds = [];
+      clearEditorIdleSelection();
       clearFileSession();
       resetHistory();
       writePageCache(state.doc);
@@ -1926,8 +2370,8 @@ function bindCreate() {
       const msg = err && err.message ? err.message : String(err);
       console.error('[editor] create failed', err);
       markThemeFailed(themeId, msg);
-      setCreateError(msg);
       show('create');
+      setCreateError(msg);
       syncCreateGate();
     }
   });
@@ -1954,23 +2398,21 @@ function enterEditor() {
     .then(() => {
       fillThemeSelect();
       state.doc = null;
-      state.areaId = '';
-      state.selectedPlacedIds = [];
+      clearEditorIdleSelection();
       state.spawnKey = '';
       state.rulesKey = 'rule';
       resetHistory();
       resetCreateFormDefaults();
-      syncResumeDraftUi();
-      syncCreateGate();
       show('create');
+      syncCreateGate();
     })
     .catch((err) => {
       const msg = err && err.message ? err.message : String(err);
       console.error('[editor] enter failed', err);
-      setCreateError(msg);
       fillThemeSelect();
-      syncCreateGate();
       show('create');
+      setCreateError(msg);
+      syncCreateGate();
     });
 }
 
@@ -1979,14 +2421,20 @@ function boot() {
   if (typeof window !== 'undefined') {
     window.__editorSetFieldHelp = setFieldHelp;
     window.__editorClearFieldHelp = clearFieldHelp;
+    window.__editorClearHoverPreview = clearHoverPreviewClaims;
   }
+  installTooltipDelegation(document);
   readTrayPrefs();
+  softLoadEditorAudio();
   screens.loading = document.getElementById('screen-loading');
   screens.create = document.getElementById('screen-create');
   screens.work = document.getElementById('screen-work');
+  mountWorkspaceSplit('objects');
+  mountWorkspaceSplit('rules');
   view = mountMapView(document.getElementById('editor-svg'), api());
   bindCreate();
   bindWork();
+  updateStatusBar({ zoomPct: 100 });
 
   window.addEventListener('beforeunload', (event) => {
     if (!state.doc) return;

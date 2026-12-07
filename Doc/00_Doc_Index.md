@@ -11,6 +11,8 @@
 |---|---|
 | **`01_blueprint/แผนงานและสถาปัตยกรรมระบบพัฒนาเกม.md`** | Master Blueprint: 5 คติ, Set A (`1024/512/256/64`), BaseChunk, combat/craft, Game Loop |
 | **`01_blueprint/LIVING_STATE.md`** | สถานะส่งมอบ · โดเมนที่เปลี่ยน · บัคค้าง (อัปเดตหลังงานใหญ่) |
+| **`../DESIGN.md`** (repo root) | UI/UX governance — Tactical Red tokens · Editor layout locks · better-design workflow |
+| **`.cursor/rules/theddos-editor-ui.mdc`** | Always-apply agent rule สำหรับ Editor CSS/HTML/JS |
 | **`02_Systems_Mechanics/01_Map_Blocks_WorldGen.md`** | Map-Path, `data/pack/`, L3 Snap, World-Gen (Deferred) |
 | **`02_Systems_Mechanics/02_Unit_Weapon_Turret_Input.md`** | ClassUnit, WEAPON_REGISTRY, turret `infiniteAmmo`, Unified Input |
 | **`02_Systems_Mechanics/03_Data_Pack_Spine.md`** | `pack_manifest.json`, pack JSON, Runtime API (`js/defs/api.js`) |

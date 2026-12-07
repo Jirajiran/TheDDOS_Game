@@ -11,7 +11,6 @@ import {
   buildCatalogListPicker,
   formatCatalogId,
   getFieldHelp,
-  openUnitFullSettingsOverlay,
   renderRecord,
   syncUnitExtendedIfOpen,
   unionShape,
@@ -21,10 +20,13 @@ import {
   blankFor,
   isArmorTabKind,
   isBlockTabKind,
+  isEngageableEntityCategory,
   itemCategory,
   itemHeadings,
   isTurretWeaponRecord,
+  prependSettingsHeader,
   renderTyped,
+  shownWeaponHold,
   skillEffectNames,
   weaponArtGroups,
 } from './sheetForm.js';
@@ -37,6 +39,7 @@ import {
   ensureUnitPoolEntry,
   ensureVehiclePoolEntry,
   ensureWearPoolEntry,
+  applyArtColorTint,
   ensureWeaponHeldPoolEntry,
   heldLoadout,
   heldWeaponId,
@@ -46,6 +49,8 @@ import {
   resolveBlockArtId,
   weaponRecordOf,
 } from './unitArt.js';
+import { drawMountAimOverlay } from './weaponMountForm.js';
+import { TARGET_PRIORITY_PRESETS } from './weaponMounts.js';
 import {
   TEAM_ROW_CAP,
   firstTeamId,
@@ -93,6 +98,33 @@ for (let kindIndex = 0; kindIndex < ITEM_KINDS.length; kindIndex++) {
 }
 TABS.push(['skill', 'Skills'], ['rules', 'Rules']);
 
+/** Objects mode: Units / Weapons / Items / Skills only. */
+function isObjectsModeTab(tabId) {
+  return (
+    tabId === 'unit' ||
+    tabId === 'weapon' ||
+    tabId === 'skill' ||
+    String(tabId || '').indexOf('item:') === 0
+  );
+}
+
+/** Rules mode: Area / Spawns / Rules only. */
+function isRulesModeTab(tabId) {
+  return tabId === 'area' || tabId === 'spawn' || tabId === 'rules';
+}
+
+/** Tab indices allowed for the current WC3 workspace mode. */
+function allowedTabIndices(api) {
+  const mode = api && api.getUiMode ? api.getUiMode() : 'map';
+  const out = [];
+  for (let i = 0; i < TABS.length; i++) {
+    const id = TABS[i][0];
+    if (mode === 'objects' && isObjectsModeTab(id)) out.push(i);
+    else if (mode === 'rules' && isRulesModeTab(id)) out.push(i);
+  }
+  return out;
+}
+
 const FACTION_CHOICES = ['ENEMY', 'FRIENDLY'];
 const RELOAD_CHOICES = ['MAGAZINE', 'INDIVIDUAL_SHELL'];
 
@@ -100,6 +132,12 @@ let catalogPage = 0;
 
 /** Active trail owner: settings | tools | placed | null (higher focus wins until released). */
 let trailClaim = { source: null, kind: '', templateId: '' };
+
+/**
+ * Objects Live Preview claim (Settings select/hover) — never mirrors Trail DOM.
+ * Independent of trailClaim so Map Inspector Tray stays clean in Objects mode.
+ */
+let livePreviewClaim = { source: null, kind: '', templateId: '' };
 
 function syncTrailVisibility(trayEl) {
   if (!trayEl) return;
@@ -145,7 +183,446 @@ function bindFieldHelpHover(el, resolveHelp) {
   el.addEventListener('pointerleave', () => clearFieldHelp());
 }
 
+/** Wipe trailClaim + livePreviewClaim + #editor-placed-panel (mode switch / deselect / hover end). */
+export function clearTrailPreview() {
+  trailClaim = { source: null, kind: '', templateId: '' };
+  livePreviewClaim = { source: null, kind: '', templateId: '' };
+  const panel = document.getElementById('editor-placed-panel');
+  if (panel) panel.replaceChildren();
+  const tray = document.getElementById('editor-placed-tray');
+  syncTrailVisibility(tray);
+  const body = document.getElementById('editor-objects-preview-body');
+  if (body) body.replaceChildren();
+}
+
+function recordHasPreviewArt(def, previewKey) {
+  if (!def) return false;
+  if (previewKey === 'skillId') {
+    // Skills may use icon/art or a clear placeholder — always previewable.
+    return true;
+  }
+  if (previewKey === 'unitId') {
+    if (def.model && String(def.model).trim()) return true;
+    if (def.bodyArtId && String(def.bodyArtId).trim()) return true;
+    if (def.artId && String(def.artId).trim()) return true;
+    return false;
+  }
+  if (previewKey === 'weaponId') {
+    if (def.artId && String(def.artId).trim()) return true;
+    if (def.model && String(def.model).trim()) return true;
+    if (def.iconId && String(def.iconId).trim()) return true;
+    return !!(def.id && String(def.id).trim());
+  }
+  if (previewKey === 'itemId') {
+    if (resolveBlockArtId(def)) return true;
+    if (def.artId && String(def.artId).trim()) return true;
+    if (def.model && String(def.model).trim()) return true;
+    if (def.weaponId && String(def.weaponId).trim()) return true;
+    const cat = itemCategory(def);
+    return (
+      cat === 'Block' ||
+      cat === 'Turret' ||
+      cat === 'Base' ||
+      cat === 'Door' ||
+      cat === 'Generator' ||
+      cat === 'Factory' ||
+      cat === 'Vehicle' ||
+      cat === 'Weapon'
+    );
+  }
+  if (def.artId && String(def.artId).trim()) return true;
+  if (def.model && String(def.model).trim()) return true;
+  if (def.iconId && String(def.iconId).trim()) return true;
+  return false;
+}
+
+function sheetLivePreviewTarget(api) {
+  if (!api || !api.getDoc) return null;
+  const doc = api.getDoc();
+  const tab = api.getTab ? api.getTab() : '';
+  if (!doc || !tab) return null;
+  if (tab === 'unit') {
+    const id = api.getSelectedUnitId ? api.getSelectedUnitId() : api.getSheetId('unitId');
+    if (!id) return null;
+    return {
+      kind: 'unit',
+      templateId: id,
+      previewKey: 'unitId',
+      def: doc.units && doc.units[id],
+    };
+  }
+  if (tab === 'weapon') {
+    const id = api.getSheetId('weaponId');
+    if (!id) return null;
+    return {
+      kind: 'weapon',
+      templateId: id,
+      previewKey: 'weaponId',
+      def: doc.weapons && doc.weapons[id],
+    };
+  }
+  if (tab === 'skill') {
+    const id = api.getSheetId('skillId');
+    if (!id) return null;
+    return {
+      kind: 'skill',
+      templateId: id,
+      previewKey: 'skillId',
+      def: doc.skills && doc.skills[id],
+    };
+  }
+  if (String(tab).indexOf('item:') === 0) {
+    const id = api.getSheetId('itemId');
+    if (!id) return null;
+    return {
+      kind: 'object',
+      templateId: id,
+      previewKey: 'itemId',
+      def: doc.items && doc.items[id],
+    };
+  }
+  return null;
+}
+
+/**
+ * Objects-mode Live Preview from Settings record only — never clones Trail DOM.
+ */
+/** Floating Stats popover (same shell as #editor-tooltip-popover). */
+let statsPopoverEl = null;
+let statsPopoverHideTimer = 0;
+
+function ensureStatsPopover() {
+  if (statsPopoverEl && statsPopoverEl.isConnected) return statsPopoverEl;
+  let el = document.getElementById('editor-preview-stats-popover');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'editor-preview-stats-popover';
+    el.className = 'editor-preview-stats-popover';
+    el.hidden = true;
+    document.body.appendChild(el);
+  }
+  statsPopoverEl = el;
+  return el;
+}
+
+function hideStatsPopover() {
+  if (statsPopoverHideTimer) {
+    clearTimeout(statsPopoverHideTimer);
+    statsPopoverHideTimer = 0;
+  }
+  const el = ensureStatsPopover();
+  el.hidden = true;
+  el.replaceChildren();
+}
+
+function positionStatsPopover(anchorEl, pop) {
+  if (!anchorEl || !pop) return;
+  const pad = 8;
+  const r = anchorEl.getBoundingClientRect();
+  pop.hidden = false;
+  const pr = pop.getBoundingClientRect();
+  let left = r.left;
+  let top = r.bottom + 6;
+  if (left + pr.width > window.innerWidth - pad) {
+    left = Math.max(pad, window.innerWidth - pr.width - pad);
+  }
+  if (left < pad) left = pad;
+  if (top + pr.height > window.innerHeight - pad) {
+    top = Math.max(pad, r.top - pr.height - 6);
+  }
+  pop.style.left = Math.round(left) + 'px';
+  pop.style.top = Math.round(top) + 'px';
+}
+
+function showStatsPopover(anchorEl, lines) {
+  const pop = ensureStatsPopover();
+  pop.replaceChildren();
+  const list = lines && lines.length ? lines : ['No stats'];
+  for (let i = 0; i < list.length; i++) {
+    const row = document.createElement('div');
+    row.className = 'editor-preview-stat';
+    row.textContent = list[i];
+    pop.appendChild(row);
+  }
+  positionStatsPopover(anchorEl, pop);
+}
+
+function controlsBarBusy(body) {
+  if (!body) return false;
+  const bar = body.querySelector('.editor-preview-controls-bar');
+  if (!bar) return false;
+  if (bar.matches(':hover')) return true;
+  const ae = document.activeElement;
+  return !!(ae && bar.contains(ae));
+}
+
+export function syncObjectsLivePreview(api) {
+  const body = document.getElementById('editor-objects-preview-body');
+  if (!body) return;
+  hideStatsPopover();
+  body.replaceChildren();
+  const mode = api && api.getUiMode ? api.getUiMode() : '';
+  if (mode !== 'objects') return;
+
+  let kind = '';
+  let templateId = '';
+  let previewKey = '';
+  let def = null;
+
+  if (livePreviewClaim.templateId) {
+    kind = livePreviewClaim.kind;
+    templateId = livePreviewClaim.templateId;
+    const resolved = resolveCatalogPreviewTarget(api.getDoc(), kind, templateId);
+    previewKey = resolved.previewKey;
+    def = resolved.def;
+  } else {
+    const sheet = sheetLivePreviewTarget(api);
+    if (sheet) {
+      kind = sheet.kind;
+      templateId = sheet.templateId;
+      previewKey = sheet.previewKey;
+      def = sheet.def;
+    }
+  }
+
+  const note = document.createElement('p');
+  note.className = 'editor-note';
+  if (!templateId || !def) {
+    note.textContent = 'Select a catalog record in Settings to preview it here.';
+    body.appendChild(note);
+    return;
+  }
+
+  let filling = false;
+  const onReady = () => {
+    if (filling) return;
+    if (controlsBarBusy(body)) return;
+    const still =
+      (livePreviewClaim.templateId &&
+        livePreviewClaim.templateId === templateId) ||
+      (!livePreviewClaim.templateId &&
+        sheetLivePreviewTarget(api) &&
+        sheetLivePreviewTarget(api).templateId === templateId);
+    if (!still) return;
+    filling = true;
+    try {
+      syncObjectsLivePreview(api);
+    } finally {
+      filling = false;
+    }
+  };
+
+  const previewWrap = previewFor(api, previewKey, def, {
+    onReady: onReady,
+    trail: true,
+  });
+
+  // Row 1 — controls bar ABOVE the square (zoom + Host/Hold + Stats).
+  let zoom = Number(body.dataset.previewZoom);
+  if (!isFinite(zoom) || zoom <= 0) zoom = 1;
+  zoom = Math.max(0.5, Math.min(4, zoom));
+  let panX = Number(body.dataset.previewPanX);
+  let panY = Number(body.dataset.previewPanY);
+  if (!isFinite(panX)) panX = 0;
+  if (!isFinite(panY)) panY = 0;
+
+  const controlsBar = document.createElement('div');
+  controlsBar.className = 'editor-preview-controls-bar';
+  const zoomOut = document.createElement('button');
+  zoomOut.type = 'button';
+  zoomOut.className = 'editor-btn-dark editor-preview-zoom-btn';
+  zoomOut.textContent = '−';
+  zoomOut.title = 'Zoom out';
+  const zoomLabel = document.createElement('button');
+  zoomLabel.type = 'button';
+  zoomLabel.className = 'editor-btn-dark editor-preview-zoom-btn is-label';
+  zoomLabel.title = 'Reset zoom & pan';
+  const zoomIn = document.createElement('button');
+  zoomIn.type = 'button';
+  zoomIn.className = 'editor-btn-dark editor-preview-zoom-btn';
+  zoomIn.textContent = '+';
+  zoomIn.title = 'Zoom in';
+
+  const square = document.createElement('div');
+  square.className = 'editor-live-preview-square';
+  const stage = document.createElement('div');
+  stage.className = 'editor-preview-zoom-stage';
+  const box =
+    (previewWrap && previewWrap.querySelector && previewWrap.querySelector('.editor-preview-box')) ||
+    null;
+  if (box) {
+    stage.appendChild(box);
+  } else if (previewWrap) {
+    stage.appendChild(previewWrap);
+  }
+  square.appendChild(stage);
+
+  const applyView = () => {
+    zoom = Math.max(0.5, Math.min(4, Number(zoom.toFixed(2))));
+    body.dataset.previewZoom = String(zoom);
+    body.dataset.previewPanX = String(panX);
+    body.dataset.previewPanY = String(panY);
+    stage.style.setProperty('--preview-zoom', String(zoom));
+    stage.style.setProperty('--preview-pan-x', panX + 'px');
+    stage.style.setProperty('--preview-pan-y', panY + 'px');
+    zoomLabel.textContent = Math.round(zoom * 100) + '%';
+  };
+  zoomOut.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    zoom -= 0.25;
+    applyView();
+  });
+  zoomIn.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    zoom += 0.25;
+    applyView();
+  });
+  zoomLabel.addEventListener('click', (ev) => {
+    ev.stopPropagation();
+    zoom = 1;
+    panX = 0;
+    panY = 0;
+    applyView();
+  });
+  square.addEventListener(
+    'wheel',
+    (ev) => {
+      if (ev.target.closest('select, button, input, .editor-preview-controls-bar')) return;
+      ev.preventDefault();
+      zoom += ev.deltaY < 0 ? 0.1 : -0.1;
+      applyView();
+    },
+    { passive: false }
+  );
+
+  // Drag-to-pan: only on the square — never intercept Host/Hold/Stats controls.
+  let dragging = false;
+  let dragLastX = 0;
+  let dragLastY = 0;
+  square.addEventListener('pointerdown', (ev) => {
+    if (ev.button !== 0) return;
+    if (ev.target.closest('select, button, input, .editor-preview-controls-bar')) return;
+    dragging = true;
+    dragLastX = ev.clientX;
+    dragLastY = ev.clientY;
+    try {
+      square.setPointerCapture(ev.pointerId);
+    } catch (_) {}
+  });
+  square.addEventListener('pointermove', (ev) => {
+    if (!dragging) return;
+    panX += ev.clientX - dragLastX;
+    panY += ev.clientY - dragLastY;
+    dragLastX = ev.clientX;
+    dragLastY = ev.clientY;
+    applyView();
+  });
+  const endPan = (ev) => {
+    if (!dragging) return;
+    dragging = false;
+    try {
+      square.releasePointerCapture(ev.pointerId);
+    } catch (_) {}
+  };
+  square.addEventListener('pointerup', endPan);
+  square.addEventListener('pointercancel', endPan);
+
+  const poseTools = document.createElement('div');
+  poseTools.className = 'editor-preview-weapon-tools';
+  if (previewKey === 'weaponId' && def) {
+    const hostCtrl = weaponPreviewHostControl(def, api);
+    const holdCtrl = weaponHoldControl(def, api);
+    if (hostCtrl) poseTools.appendChild(hostCtrl);
+    if (holdCtrl) poseTools.appendChild(holdCtrl);
+  } else if (previewKey === 'unitId' && def) {
+    const holdCtrl = unitHoldControl(def, api);
+    if (holdCtrl) poseTools.appendChild(holdCtrl);
+  }
+  if (poseTools.childNodes.length) controlsBar.appendChild(poseTools);
+
+  const statsLines = (previewStatusLines(api, previewKey, def) || []).slice();
+  if (!statsLines.length && def && def.id) {
+    statsLines.push('Id: ' + def.id);
+  } else if (!statsLines.length) {
+    statsLines.push('Id: ' + (templateId || '—'));
+  }
+  const statsBtn = document.createElement('button');
+  statsBtn.type = 'button';
+  statsBtn.className = 'editor-btn-dark editor-preview-stats-btn';
+  statsBtn.textContent = 'Stats';
+  statsBtn.title = 'Show preview stats';
+  const openStats = (ev) => {
+    if (ev) ev.stopPropagation();
+    showStatsPopover(statsBtn, statsLines);
+  };
+  statsBtn.addEventListener('click', openStats);
+  statsBtn.addEventListener('pointerenter', () => {
+    if (statsPopoverHideTimer) {
+      clearTimeout(statsPopoverHideTimer);
+      statsPopoverHideTimer = 0;
+    }
+    showStatsPopover(statsBtn, statsLines);
+  });
+  statsBtn.addEventListener('pointerleave', () => {
+    statsPopoverHideTimer = setTimeout(() => hideStatsPopover(), 160);
+  });
+  ensureStatsPopover().addEventListener('pointerenter', () => {
+    if (statsPopoverHideTimer) {
+      clearTimeout(statsPopoverHideTimer);
+      statsPopoverHideTimer = 0;
+    }
+  });
+  ensureStatsPopover().addEventListener('pointerleave', () => {
+    statsPopoverHideTimer = setTimeout(() => hideStatsPopover(), 160);
+  });
+
+  controlsBar.appendChild(zoomOut);
+  controlsBar.appendChild(zoomLabel);
+  controlsBar.appendChild(zoomIn);
+  controlsBar.appendChild(statsBtn);
+  body.appendChild(controlsBar);
+  applyView();
+
+  body.appendChild(square);
+  const caption =
+    previewWrap && previewWrap.querySelector
+      ? previewWrap.querySelector('.editor-preview-caption')
+      : null;
+  if (caption) body.appendChild(caption);
+  if (previewKey === 'skillId') {
+    note.textContent = 'Skill preview (icon or placeholder).';
+  } else if (!recordHasPreviewArt(def, previewKey)) {
+    note.textContent =
+      'No Art / Model yet — placeholder shown. Set Art to bake a live sprite.';
+  } else {
+    note.textContent = 'Live preview (Settings record).';
+  }
+  body.appendChild(note);
+  fitPreviewArt(body);
+}
+
+function claimLivePreview(source, api, kind, templateId) {
+  livePreviewClaim = {
+    source: source || null,
+    kind: kind || '',
+    templateId: templateId || '',
+  };
+  if (api) syncObjectsLivePreview(api);
+}
+
+function releaseLivePreviewClaim(source, api) {
+  if (livePreviewClaim.source !== source) return;
+  livePreviewClaim = { source: null, kind: '', templateId: '' };
+  if (api) syncObjectsLivePreview(api);
+}
+
 export function claimTrailPreview(source, api, kind, templateId) {
+  const mode = api && api.getUiMode ? api.getUiMode() : 'map';
+  // Objects mode: Settings/tools hover feeds Live Preview only — keep Trail clean.
+  if (mode === 'objects' && (source === 'settings' || source === 'tools')) {
+    claimLivePreview(source, api, kind, templateId);
+    return;
+  }
   trailClaim = {
     source: source || null,
     kind: kind || '',
@@ -162,6 +639,12 @@ export function claimTrailPreview(source, api, kind, templateId) {
 }
 
 export function releaseTrailClaim(source, api) {
+  const mode = api && api.getUiMode ? api.getUiMode() : 'map';
+  if (mode === 'objects' && (source === 'settings' || source === 'tools')) {
+    releaseLivePreviewClaim(source, api);
+    clearTrailPreview();
+    return;
+  }
   if (trailClaim.source !== source) return;
   trailClaim = { source: null, kind: '', templateId: '' };
   refreshTrail(api);
@@ -170,6 +653,18 @@ export function releaseTrailClaim(source, api) {
 export function refreshTrail(api) {
   const tray = document.getElementById('editor-placed-tray');
   if (!tray) return;
+  const mode = api && api.getUiMode ? api.getUiMode() : 'map';
+  // Objects / Rules: Trail is for Map placed selection only — do not refill from settings.
+  if (mode !== 'map') {
+    if (trailClaim.source === 'settings' || trailClaim.source === 'tools') {
+      clearTrailPreview();
+    } else if (trailClaim.source === 'placed') {
+      renderPlacedTray(tray, api);
+    } else {
+      syncTrailVisibility(tray);
+    }
+    return;
+  }
   if (
     (trailClaim.source === 'settings' || trailClaim.source === 'tools') &&
     trailClaim.templateId
@@ -184,7 +679,12 @@ export function refreshTrail(api) {
 function field(label, input, kind) {
   const wrap = document.createElement('label');
   if (kind) wrap.className = kind;
-  if (label) wrap.textContent = label;
+  if (label) {
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'editor-field-label';
+    titleSpan.textContent = label;
+    wrap.appendChild(titleSpan);
+  }
   const resolveHelp = () => {
     const value = input && 'value' in input ? input.value : '';
     return getFieldHelp(label, null, value);
@@ -193,6 +693,7 @@ function field(label, input, kind) {
   if (help) {
     wrap.title = help;
     wrap.dataset.fieldHelp = help;
+    wrap.dataset.tooltipText = help;
     bindFieldHelpHover(wrap, resolveHelp);
   }
   wrap.appendChild(input);
@@ -331,35 +832,33 @@ function packTabPages(widths, gap, limit) {
   return pages;
 }
 
-function tabPages(bar) {
+function tabPages(bar, api) {
+  const allowed = allowedTabIndices(api);
   const style = getComputedStyle(bar);
   const gap = parseFloat(style.columnGap || style.gap) || 0;
   const pad = (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0);
   const content = bar.clientWidth - pad;
   const widths = [];
-  for (let i = 0; i < TABS.length; i++) widths.push(measureControl(bar, TABS[i][1], ''));
+  const indexBySlot = [];
+  for (let s = 0; s < allowed.length; s++) {
+    const i = allowed[s];
+    widths.push(measureControl(bar, TABS[i][1], ''));
+    indexBySlot.push(i);
+  }
+  if (!widths.length) return [[]];
   if (content <= 0) {
-    const all = [];
-    for (let i = 0; i < TABS.length; i++) all.push(i);
-    return [all];
+    return [indexBySlot.slice()];
   }
+  // Pack only when tabs truly overflow — never force a half-split that invents [>].
   const pager = Math.max(measureControl(bar, '<', 'is-pager'), measureControl(bar, '>', 'is-pager'));
-  const room = Math.max(48, content - pager * 2 - gap * 2);
-  let pages = packTabPages(widths, gap, room);
-  if (pages.length === 1 && widths.length > 1) {
-    const mid = Math.ceil(widths.length / 2);
-    const firstWidths = widths.slice(0, mid);
-    if (packTabPages(firstWidths, gap, room).length === 1) {
-      const first = [];
-      const second = [];
-      for (let i = 0; i < widths.length; i++) {
-        if (i < mid) first.push(i);
-        else second.push(i);
-      }
-      pages = [first, second];
-    }
+  const total = widths.reduce((sum, w, i) => sum + w + (i ? gap : 0), 0);
+  if (content > 0 && total <= content + 1) {
+    return [indexBySlot.slice()];
   }
-  return pages;
+  const room = Math.max(48, content - pager * 2 - gap * 2);
+  const packed = packTabPages(widths, gap, room);
+  // Remap packed slot indices → real TABS indices.
+  return packed.map((page) => page.map((slot) => indexBySlot[slot]));
 }
 
 function paintTabBar(bar, pages, root, api) {
@@ -409,7 +908,7 @@ function appendTabBar(root, api) {
   const bar = document.createElement('div');
   bar.className = 'editor-tabs';
   root.appendChild(bar);
-  let pages = tabPages(bar);
+  let pages = tabPages(bar, api);
   for (let guard = 0; guard < 8; guard++) {
     if (catalogPage >= pages.length) catalogPage = Math.max(0, pages.length - 1);
     if (catalogPage < 0) catalogPage = 0;
@@ -426,6 +925,16 @@ function appendTabBar(root, api) {
 let panelRendering = false;
 let panelRefreshQueued = false;
 
+function workspaceHosts(api) {
+  const mode = api && api.getUiMode ? api.getUiMode() : '';
+  if (mode !== 'objects' && mode !== 'rules') return null;
+  const tabs = document.getElementById('editor-ws-tabs-' + mode);
+  const left = document.getElementById('editor-ws-left-' + mode);
+  const mid = document.getElementById('editor-ws-mid-' + mode);
+  if (!tabs || !left || !mid) return null;
+  return { mode, tabs, left, mid };
+}
+
 export function renderPanel(root, api) {
   // Mid-build bake/onReady must not nest another renderPanel (was stacking 100s of benches).
   if (panelRendering) {
@@ -436,19 +945,30 @@ export function renderPanel(root, api) {
   try {
     do {
       panelRefreshQueued = false;
-      const prevRail = root.querySelector('.editor-rail');
-      const prevSettings = root.querySelector('.editor-settings');
+      const ws = workspaceHosts(api);
+      const prevRail = ws
+        ? ws.left.querySelector('.editor-rail')
+        : root.querySelector('.editor-rail');
+      const prevSettings = ws
+        ? ws.mid.querySelector('.editor-settings')
+        : root.querySelector('.editor-settings');
       const railScroll = prevRail ? prevRail.scrollTop : 0;
       const settingsScroll = prevSettings ? prevSettings.scrollTop : 0;
       const doc = api.getDoc();
-      root.replaceChildren();
-      appendTabBar(root, api);
+      if (ws) {
+        ws.tabs.replaceChildren();
+        ws.left.replaceChildren();
+        ws.mid.replaceChildren();
+        if (root) root.replaceChildren();
+        appendTabBar(ws.tabs, api);
+      } else {
+        root.replaceChildren();
+        appendTabBar(root, api);
+      }
 
       const tab = api.getTab();
       const kind = itemKindOf(tab);
-      const bench = document.createElement('div');
-      bench.className = 'editor-bench';
-      bench.appendChild(renderRail(api, doc, tab));
+      const rail = renderRail(api, doc, tab);
       const settings = document.createElement('div');
       settings.className = 'editor-settings';
       if (tab === 'area') renderArea(settings, api, doc);
@@ -458,12 +978,23 @@ export function renderPanel(root, api) {
       else if (kind) renderSheet(settings, api, doc, doc.items, 'itemId', 'Item');
       else if (tab === 'skill') renderSkillSheet(settings, api, doc);
       else renderRules(settings, api, doc);
-      bench.appendChild(settings);
-      root.appendChild(bench);
-      const rail = bench.querySelector('.editor-rail');
-      if (rail) rail.scrollTop = railScroll;
+
+      if (ws) {
+        ws.left.appendChild(rail);
+        ws.mid.appendChild(settings);
+      } else {
+        const bench = document.createElement('div');
+        bench.className = 'editor-bench';
+        bench.appendChild(rail);
+        bench.appendChild(settings);
+        root.appendChild(bench);
+      }
+      rail.scrollTop = railScroll;
       settings.scrollTop = settingsScroll;
-      fitPreviewArt(root);
+      fitPreviewArt(ws ? ws.mid : root);
+      if (api.getUiMode && api.getUiMode() === 'objects') {
+        syncObjectsLivePreview(api);
+      }
     } while (panelRefreshQueued);
   } finally {
     panelRendering = false;
@@ -475,11 +1006,12 @@ function resolveCatalogPreviewTarget(doc, kind, templateId) {
   if (!doc || !templateId) {
     return { previewKey: 'itemId', def: null, noteText: 'Object place preview' };
   }
-  if (kind === 'artGroup') {
+  // Icon_* always routes to Icon_Catalog via artGroup — never Block/item type.
+  if (kind === 'artGroup' || /^Icon_/i.test(String(templateId))) {
     return {
       previewKey: 'artGroup',
       def: { id: templateId, artId: templateId },
-      noteText: 'Art group preview',
+      noteText: /^Icon_/i.test(String(templateId)) ? 'Icon preview' : 'Art group preview',
     };
   }
   if (kind === 'unit') {
@@ -513,6 +1045,13 @@ function resolveCatalogPreviewTarget(doc, kind, templateId) {
       previewKey: 'weaponId',
       def: doc.weapons[templateId],
       noteText: 'Weapon / loadout preview',
+    };
+  }
+  if (kind === 'skill' && doc.skills && doc.skills[templateId]) {
+    return {
+      previewKey: 'skillId',
+      def: doc.skills[templateId],
+      noteText: 'Skill preview',
     };
   }
 
@@ -553,7 +1092,99 @@ function resolveCatalogPreviewTarget(doc, kind, templateId) {
     };
   }
 
+  if (doc.skills && doc.skills[templateId]) {
+    return {
+      previewKey: 'skillId',
+      def: doc.skills[templateId],
+      noteText: 'Skill preview',
+    };
+  }
+
   return { previewKey: 'itemId', def: null, noteText: 'Object place preview' };
+}
+
+/** Map → Objects jump target for Expand (no modal overlay). */
+function objectsTabForPreview(previewKey, record) {
+  if (previewKey === 'unitId') {
+    return { tab: 'unit', sheetKey: 'unitId', id: record.id };
+  }
+  if (previewKey === 'weaponId') {
+    return { tab: 'weapon', sheetKey: 'weaponId', id: record.id };
+  }
+  if (previewKey === 'skillId') {
+    return { tab: 'skill', sheetKey: 'skillId', id: record.id };
+  }
+  if (previewKey === 'itemId' && record) {
+    const cat = itemCategory(record);
+    if (cat === 'Vehicle') {
+      return { tab: 'item:Vehicle', sheetKey: 'itemId', id: record.id };
+    }
+    if (cat === 'Vest') {
+      return { tab: 'item:Vest', sheetKey: 'itemId', id: record.id };
+    }
+    if (cat === 'Weapon') {
+      const wid =
+        (typeof record.weaponId === 'string' && record.weaponId.trim()) ||
+        record.id;
+      return { tab: 'weapon', sheetKey: 'weaponId', id: wid };
+    }
+    // Block / Turret / Base / Door / Generator / Factory share Block rail.
+    return { tab: 'item:Block', sheetKey: 'itemId', id: record.id };
+  }
+  return null;
+}
+
+function expandRecordToObjects(api, previewKey, record) {
+  if (!api || !record || !record.id) return;
+  const target = objectsTabForPreview(previewKey, record);
+  if (!target) return;
+  const id = target.id || record.id;
+  api.setSheetId(target.sheetKey, id);
+  if (target.sheetKey === 'weaponId') {
+    if (record.kind === 'TOOL') {
+      api.setSheetId('gearPick', 'tool');
+      api.setSheetId('meleeId', id);
+      api.setSheetId('itemId', record.id);
+    } else {
+      api.setSheetId('gearPick', 'gun');
+    }
+  }
+  api.setTab(target.tab);
+  if (typeof api.setUiMode === 'function') api.setUiMode('objects');
+  else if (api.refreshPanel) api.refreshPanel();
+  if (api.playUiClick) api.playUiClick();
+}
+
+/** Expand only on Map Trail / Map Inspector — hidden in Objects workspace. */
+function previewExpandOpts(api, previewKey, record) {
+  const mode = api && api.getUiMode ? api.getUiMode() : 'map';
+  if (mode !== 'map') return {};
+  if (!record || !record.id) return {};
+  if (previewKey === 'unitId' || previewKey === 'weaponId' || previewKey === 'skillId') {
+    return {
+      expand: true,
+      onExpand: () => expandRecordToObjects(api, previewKey, record),
+    };
+  }
+  if (previewKey === 'itemId') {
+    const cat = itemCategory(record);
+    if (
+      cat === 'Block' ||
+      cat === 'Turret' ||
+      cat === 'Base' ||
+      cat === 'Door' ||
+      cat === 'Generator' ||
+      cat === 'Factory' ||
+      cat === 'Vehicle' ||
+      cat === 'Weapon'
+    ) {
+      return {
+        expand: true,
+        onExpand: () => expandRecordToObjects(api, 'itemId', record),
+      };
+    }
+  }
+  return {};
 }
 
 function fillCatalogPreview(trayEl, api, kind, templateId) {
@@ -689,8 +1320,10 @@ export function renderPlacedTray(trayEl, api) {
 
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
-  closeBtn.className = 'editor-placed-close';
-  closeBtn.textContent = '×';
+  closeBtn.className = 'editor-placed-close editor-icon-close';
+  closeBtn.innerHTML =
+    '<svg viewBox="0 0 12 12" width="10" height="10" aria-hidden="true">' +
+    '<path d="M2 2L10 10M10 2L2 10" stroke="currentColor" stroke-width="1.8" stroke-linecap="square"/></svg>';
   closeBtn.title = 'Close';
   closeBtn.setAttribute('aria-label', 'Close');
   closeBtn.addEventListener('click', () => {
@@ -808,12 +1441,144 @@ export function renderPlacedTray(trayEl, api) {
   teamSelect.addEventListener('change', () => {
     if (teamSelect.value === '') return;
     const next = Number(teamSelect.value) || 0;
-    for (let i = 0; i < items.length; i++) items[i].team = next;
+    for (let i = 0; i < items.length; i++) {
+      items[i].team = next;
+      if (!items[i].overrides || typeof items[i].overrides !== 'object') {
+        items[i].overrides = {};
+      }
+      items[i].overrides.team = next;
+    }
     api.touch();
     api.paint();
   });
   teamWrap.appendChild(teamSelect);
   panel.appendChild(teamWrap);
+
+  // Per-instance overrides (B5) — empty = inherit template.
+  if (items.length === 1) {
+    const inst = items[0];
+    if (!inst.overrides || typeof inst.overrides !== 'object') inst.overrides = {};
+    const ov = inst.overrides;
+    const ovSec = document.createElement('div');
+    ovSec.className = 'editor-placed-overrides';
+    const ovTitle = document.createElement('p');
+    ovTitle.className = 'editor-note editor-mount-subtitle';
+    ovTitle.textContent = 'Overrides (instance)';
+    ovSec.appendChild(ovTitle);
+
+    const faceWrap = document.createElement('label');
+    faceWrap.textContent = 'Rotation (°)';
+    const faceIn = document.createElement('input');
+    faceIn.type = 'number';
+    faceIn.step = '45';
+    const faceDeg =
+      ov.facingDeg != null
+        ? Number(ov.facingDeg)
+        : ((Number(inst.facingRad) || 0) * 180) / Math.PI;
+    faceIn.value = String(Math.round(faceDeg * 100) / 100);
+    faceIn.addEventListener('change', () => {
+      let deg = Number(faceIn.value);
+      if (!isFinite(deg)) deg = 0;
+      ov.facingDeg = deg;
+      inst.facingRad = (deg * Math.PI) / 180;
+      api.touch({ historyLabel: 'Facing Override' });
+      api.paint();
+    });
+    faceWrap.appendChild(faceIn);
+    ovSec.appendChild(faceWrap);
+
+    const hpOvWrap = document.createElement('label');
+    hpOvWrap.textContent = 'HP Override';
+    const hpOvIn = document.createElement('input');
+    hpOvIn.type = 'number';
+    hpOvIn.min = '1';
+    hpOvIn.placeholder = 'inherit';
+    hpOvIn.value = ov.hpOverride != null ? String(ov.hpOverride) : '';
+    hpOvIn.addEventListener('change', () => {
+      const raw = hpOvIn.value.trim();
+      if (!raw) {
+        delete ov.hpOverride;
+      } else {
+        const n = Math.max(1, Number(raw) || 1);
+        ov.hpOverride = n;
+        inst.currentHp = n;
+      }
+      api.touch();
+      api.paint();
+    });
+    hpOvWrap.appendChild(hpOvIn);
+    ovSec.appendChild(hpOvWrap);
+
+    const skinWrap = document.createElement('label');
+    skinWrap.textContent = 'Initial Skin';
+    const skinIn = document.createElement('input');
+    skinIn.type = 'text';
+    skinIn.placeholder = 'inherit';
+    skinIn.value = ov.initialSkin != null ? String(ov.initialSkin) : '';
+    skinIn.addEventListener('change', () => {
+      const v = skinIn.value.trim();
+      if (!v) delete ov.initialSkin;
+      else ov.initialSkin = v;
+      api.touch();
+    });
+    skinWrap.appendChild(skinIn);
+    ovSec.appendChild(skinWrap);
+
+    if (inst.kind === 'object') {
+      const openLab = document.createElement('label');
+      openLab.className = 'is-check';
+      const openCb = document.createElement('input');
+      openCb.type = 'checkbox';
+      openCb.checked = ov.startOpen === true;
+      openCb.addEventListener('change', () => {
+        if (openCb.checked) ov.startOpen = true;
+        else delete ov.startOpen;
+        api.touch();
+      });
+      openLab.appendChild(openCb);
+      openLab.appendChild(document.createTextNode(' Start Open / Enabled'));
+      ovSec.appendChild(openLab);
+    }
+
+    const clearOv = document.createElement('button');
+    clearOv.type = 'button';
+    clearOv.className = 'editor-btn-dark';
+    clearOv.textContent = 'Clear Overrides';
+    clearOv.addEventListener('click', () => {
+      inst.overrides = {};
+      api.touch({ historyLabel: 'Clear Overrides' });
+      renderPlacedTray(trayEl, api);
+    });
+    ovSec.appendChild(clearOv);
+    panel.appendChild(ovSec);
+  }
+
+  const actionRow = document.createElement('div');
+  actionRow.className = 'editor-btn-row';
+
+  const rotBtn = document.createElement('button');
+  rotBtn.type = 'button';
+  rotBtn.className = 'ui-bevel';
+  rotBtn.textContent = 'Rotate';
+  rotBtn.title = 'Rotate 45° (R / E) · Q = reverse';
+  rotBtn.addEventListener('click', (ev) => {
+    const step = ev.shiftKey ? Math.PI / 2 : Math.PI / 4;
+    if (api.rotateSelection) api.rotateSelection(step);
+    else {
+      for (let i = 0; i < items.length; i++) {
+        const cur = Number(items[i].facingRad) || 0;
+        items[i].facingRad = cur + step;
+        if (!items[i].overrides || typeof items[i].overrides !== 'object') {
+          items[i].overrides = {};
+        }
+        items[i].overrides.facingDeg = (items[i].facingRad * 180) / Math.PI;
+      }
+      api.touch({ historyLabel: 'Rotate Placed' });
+      api.paint();
+      renderPlacedTray(trayEl, api);
+    }
+  });
+  actionRow.appendChild(rotBtn);
 
   const delBtn = document.createElement('button');
   delBtn.type = 'button';
@@ -825,11 +1590,12 @@ export function renderPlacedTray(trayEl, api) {
     for (let i = 0; i < items.length; i++) drop[items[i].id] = true;
     doc.placedObjects = (doc.placedObjects || []).filter((p) => p && !drop[p.id]);
     clearPlacedSelection(api);
-    api.touch();
+    api.touch({ historyLabel: 'Delete' });
     api.paint();
     renderPlacedTray(trayEl, api);
   });
-  panel.appendChild(delBtn);
+  actionRow.appendChild(delBtn);
+  panel.appendChild(actionRow);
 
   fitPreviewArt(panel);
   syncTrailVisibility(trayEl);
@@ -845,6 +1611,31 @@ function railButton(label, on, onClick, hint) {
   button.setAttribute('aria-pressed', on ? 'true' : 'false');
   button.addEventListener('click', onClick);
   return button;
+}
+
+/** Search box that filters rail buttons by id/label text. */
+function appendRailSearch(rail) {
+  const input = document.createElement('input');
+  input.type = 'search';
+  input.className = 'editor-rail-search';
+  input.placeholder = 'Search id / label…';
+  input.setAttribute('aria-label', 'Filter catalog');
+  input.addEventListener('input', () => {
+    const q = String(input.value || '').trim().toLowerCase();
+    const kids = rail.querySelectorAll('button');
+    for (let i = 0; i < kids.length; i++) {
+      const btn = kids[i];
+      if (btn.textContent === '+') {
+        btn.hidden = false;
+        continue;
+      }
+      const text = (btn.textContent || '').toLowerCase();
+      const title = (btn.title || '').toLowerCase();
+      btn.hidden = !!(q && text.indexOf(q) < 0 && title.indexOf(q) < 0);
+    }
+  });
+  rail.appendChild(input);
+  return input;
 }
 
 /** Select a sheet row; returns false when id is already selected (skip remount flash). */
@@ -920,10 +1711,10 @@ function renderRail(api, doc, tab) {
             }
           }
           if (!team) return;
-          const unitIds = Object.keys(doc.units || {});
           doc.playerSpawns.push({
             role: 'player',
-            unitId: doc.units && doc.units.Player ? 'Player' : unitIds[0] || '',
+            // Empty until user picks a unit — no Player / ids[0] invent.
+            unitId: '',
             team: team,
             areaId: doc.areas[0] ? doc.areas[0].id : '',
           });
@@ -1013,10 +1804,14 @@ function renderRail(api, doc, tab) {
     appendKindRail(rail, api, sheet, kind);
     return rail;
   }
+  appendRailSearch(rail);
   const ids = Object.keys(sheet.map);
-  const current = api.getSheetId(sheet.key) || ids[0] || '';
-  if (current && ids.indexOf(current) < 0 && ids[0]) api.setSheetId(sheet.key, ids[0]);
-  const selected = ids.indexOf(api.getSheetId(sheet.key)) >= 0 ? api.getSheetId(sheet.key) : ids[0];
+  let selected = api.getSheetId(sheet.key) || '';
+  // Event-driven: clear stale id only — never auto-select ids[0] / Player.
+  if (selected && ids.indexOf(selected) < 0) {
+    selected = '';
+    api.setSheetId(sheet.key, '');
+  }
   for (let i = 0; i < ids.length; i++) {
     const id = ids[i];
     rail.appendChild(
@@ -1033,7 +1828,7 @@ function renderRail(api, doc, tab) {
       row.id = id;
       sheet.map[id] = row;
       api.setSheetId(sheet.key, id);
-      api.touch();
+      api.touch({ historyLabel: 'Add Record' });
       renderPanel(api.panelRoot(), api);
     })
   );
@@ -1078,6 +1873,7 @@ function blockDisplayType(record) {
 }
 
 function appendBlockRail(rail, api, sheet) {
+  appendRailSearch(rail);
   const ids = Object.keys(sheet.map || {});
   const buckets = {};
   for (let s = 0; s < BLOCK_RAIL_SECTIONS.length; s++) buckets[BLOCK_RAIL_SECTIONS[s]] = [];
@@ -1091,10 +1887,10 @@ function appendBlockRail(rail, api, sheet) {
     const list = buckets[BLOCK_RAIL_SECTIONS[s]];
     for (let i = 0; i < list.length; i++) flat.push(list[i]);
   }
-  let selected = api.getSheetId(sheet.key);
-  if (flat.indexOf(selected) < 0) {
-    selected = flat[0] || '';
-    api.setSheetId(sheet.key, selected);
+  let selected = api.getSheetId(sheet.key) || '';
+  if (selected && flat.indexOf(selected) < 0) {
+    selected = '';
+    api.setSheetId(sheet.key, '');
   }
   for (let s = 0; s < BLOCK_RAIL_SECTIONS.length; s++) {
     const typeName = BLOCK_RAIL_SECTIONS[s];
@@ -1124,6 +1920,7 @@ function appendBlockRail(rail, api, sheet) {
 }
 
 function appendSkillRail(rail, api, doc) {
+  appendRailSearch(rail);
   const skills = doc.skills || {};
   const ids = Object.keys(skills).filter((id) => {
     const upper = String(id || '').toUpperCase();
@@ -1156,15 +1953,15 @@ function appendSkillRail(rail, api, doc) {
     if (bi >= 0) return 1;
     return a < b ? -1 : a > b ? 1 : 0;
   });
-  let pick = api.getSheetId('skillId');
+  let pick = api.getSheetId('skillId') || '';
   const flat = [];
   for (let s = 0; s < order.length; s++) {
     const list = buckets[order[s]];
     for (let i = 0; i < list.length; i++) flat.push(list[i]);
   }
-  if (flat.indexOf(pick) < 0) {
-    pick = flat[0] || '';
-    api.setSheetId('skillId', pick);
+  if (pick && flat.indexOf(pick) < 0) {
+    pick = '';
+    api.setSheetId('skillId', '');
   }
   for (let i = 0; i < flat.length; i++) {
     const id = flat[i];
@@ -1197,11 +1994,12 @@ function appendKindRail(rail, api, sheet, kind) {
     appendBlockRail(rail, api, sheet);
     return;
   }
+  appendRailSearch(rail);
   const ids = idsOfKind(sheet.map, kind);
-  let selected = api.getSheetId(sheet.key);
-  if (ids.indexOf(selected) < 0) {
-    selected = ids[0] || '';
-    api.setSheetId(sheet.key, selected);
+  let selected = api.getSheetId(sheet.key) || '';
+  if (selected && ids.indexOf(selected) < 0) {
+    selected = '';
+    api.setSheetId(sheet.key, '');
   }
   for (let i = 0; i < ids.length; i++) {
     const id = ids[i];
@@ -1257,31 +2055,21 @@ function gearLists(doc) {
 function syncGear(api, doc) {
   const lists = gearLists(doc);
   let pick = api.getSheetId('gearPick');
+  if (pick !== 'gun' && pick !== 'tool') pick = 'gun';
   let id = pick === 'tool' ? api.getSheetId('meleeId') : api.getSheetId('weaponId');
   const list = pick === 'tool' ? lists.tools : lists.guns;
-  if ((pick !== 'gun' && pick !== 'tool') || list.indexOf(id) < 0) {
-    const weaponId = api.getSheetId('weaponId');
-    if (lists.guns.indexOf(weaponId) >= 0) {
-      pick = 'gun';
-      id = weaponId;
-    } else if (lists.guns.length) {
-      pick = 'gun';
-      id = lists.guns[0];
-    } else if (lists.tools.length) {
-      pick = 'tool';
-      id = lists.tools[0];
-    } else {
-      pick = 'gun';
-      id = '';
-    }
+  // Event-driven: never invent guns[0]/tools[0] — clear stale pick only.
+  if (!id || list.indexOf(id) < 0) {
+    id = '';
+    if (pick === 'tool') api.setSheetId('meleeId', '');
+    else api.setSheetId('weaponId', '');
   }
   api.setSheetId('gearPick', pick);
-  if (pick === 'tool') api.setSheetId('meleeId', id);
-  else if (id) api.setSheetId('weaponId', id);
   return { pick: pick, id: id, guns: lists.guns, tools: lists.tools };
 }
 
 function appendGearRail(rail, api, doc) {
+  appendRailSearch(rail);
   const gear = syncGear(api, doc);
   for (let i = 0; i < gear.guns.length; i++) {
     const id = gear.guns[i];
@@ -1324,7 +2112,10 @@ function renderGear(body, api, doc) {
   if (!gear.id) {
     const note = document.createElement('p');
     note.className = 'editor-note';
-    note.textContent = 'Add an id from the side tabs. It uses the same template as the others.';
+    note.textContent =
+      gear.guns.length || gear.tools.length
+        ? 'Select an item to edit.'
+        : 'Add an id from the side tabs. It uses the same template as the others.';
     body.appendChild(note);
     return;
   }
@@ -1346,19 +2137,20 @@ function renderArea(body, api, doc) {
     body.appendChild(note);
     return;
   }
-  body.appendChild(
+  const grid = document.createElement('div');
+  grid.className = 'editor-prop-grid';
+  grid.appendChild(
     field(
       'Action',
       selectOf(choiceList(['MoveTo'], area.action || ''), area.action || '', (value) => {
         area.action = value;
         if (!area.action) delete area.action;
         api.touch();
-      })
+      }),
+      'is-short'
     )
   );
-  const column = document.createElement('div');
-  column.className = 'editor-stack';
-  column.appendChild(
+  grid.appendChild(
     field(
       'Condition',
       selectOf(choiceList(['EnterArea'], area.condition || ''), area.condition || '', (value) => {
@@ -1370,29 +2162,45 @@ function renderArea(body, api, doc) {
         }
         api.touch();
         renderPanel(api.panelRoot(), api);
-      })
+      }),
+      'is-short'
     )
   );
-  if (area.condition === 'EnterArea') renderAreaTeams(column, api, area);
-  body.appendChild(column);
   const names = [];
   for (let i = 0; i < doc.areas.length; i++) {
     if (doc.areas[i].id !== area.id) names.push(doc.areas[i].id);
   }
-  body.appendChild(
+  grid.appendChild(
     field(
       'Target area',
       selectOf(choiceList(names, area.target || ''), area.target || '', (value) => {
         area.target = value;
         if (!area.target) delete area.target;
         api.touch();
-      })
+      }),
+      'is-short'
     )
   );
+  body.appendChild(grid);
+  if (area.condition === 'EnterArea') {
+    const column = document.createElement('div');
+    column.className = 'editor-stack is-full-row';
+    renderAreaTeams(column, api, area);
+    body.appendChild(column);
+  }
   const remove = document.createElement('button');
   remove.type = 'button';
   remove.textContent = 'Delete area';
-  remove.addEventListener('click', () => {
+  remove.addEventListener('click', async () => {
+    const yes = api.confirm
+      ? await api.confirm('Delete area ' + (area.id || '') + '?', {
+          title: 'Delete',
+          variant: 'danger',
+          okLabel: 'Delete',
+          cancelLabel: 'Cancel',
+        })
+      : true;
+    if (!yes) return;
     doc.areas = doc.areas.filter((row) => row.id !== area.id);
     api.selectArea('');
     api.touch();
@@ -1567,7 +2375,7 @@ function appendWaveUnitRows(body, api, doc, point, refresh) {
   const specs = Array.isArray(point.units) ? point.units : [];
   if (specs.length) {
     const head = document.createElement('div');
-    head.className = 'editor-line is-head is-compact-head';
+    head.className = 'editor-line is-head is-compact-head editor-spawn-unit-row';
     head.appendChild(columnMark('Unit', 'is-grow'));
     head.appendChild(columnMark('Count', 'is-short'));
     head.appendChild(columnMark('', 'is-remove'));
@@ -1576,7 +2384,7 @@ function appendWaveUnitRows(body, api, doc, point, refresh) {
   for (let i = 0; i < specs.length; i++) {
     const spec = parseUnitSpec(specs[i]);
     const unitLine = document.createElement('div');
-    unitLine.className = 'editor-line is-compact-row';
+    unitLine.className = 'editor-line is-compact-row editor-spawn-unit-row';
     const unitPicker = settingsUnitPicker(api, unitIds, spec.id, (value) => {
       point.units[i] = value + ':' + spec.count;
       api.touch();
@@ -1598,8 +2406,9 @@ function appendWaveUnitRows(body, api, doc, point, refresh) {
     unitLine.appendChild(countField);
     const dropUnit = document.createElement('button');
     dropUnit.type = 'button';
-    dropUnit.className = 'is-remove';
-    dropUnit.textContent = 'Remove';
+    dropUnit.className = 'editor-btn-danger is-x';
+    dropUnit.title = 'Remove unit';
+    dropUnit.textContent = '×';
     dropUnit.addEventListener('click', () => {
       point.units.splice(i, 1);
       api.touch();
@@ -1610,7 +2419,8 @@ function appendWaveUnitRows(body, api, doc, point, refresh) {
   }
   const addUnit = document.createElement('button');
   addUnit.type = 'button';
-  addUnit.textContent = 'Add unit';
+  addUnit.className = 'editor-list-add editor-spawn-add-unit';
+  addUnit.textContent = '+ Add unit';
   addUnit.addEventListener('click', () => {
     if (!unitIds[0]) return;
     if (!Array.isArray(point.units)) point.units = [];
@@ -1643,7 +2453,7 @@ function appendWaveSpawnPoints(body, api, doc, row) {
     const box = document.createElement('div');
     box.className = 'editor-fields editor-spawn-point';
     const areaLine = document.createElement('div');
-    areaLine.className = 'editor-line is-compact-row';
+    areaLine.className = 'editor-line is-compact-row editor-spawn-point-head';
     if (allAreas.length) {
       areaLine.appendChild(
         field(
@@ -1664,8 +2474,8 @@ function appendWaveSpawnPoints(body, api, doc, row) {
     }
     const dropPoint = document.createElement('button');
     dropPoint.type = 'button';
-    dropPoint.className = 'is-remove';
-    dropPoint.textContent = 'Remove';
+    dropPoint.className = 'editor-btn-danger is-x';
+    dropPoint.textContent = '×';
     dropPoint.title = 'Remove this Area group';
     dropPoint.addEventListener('click', () => {
       row.points.splice(idx, 1);
@@ -1714,7 +2524,9 @@ function settingsUnitPicker(api, unitIds, currentId, onPick) {
 }
 
 function renderSeat(body, api, doc, row, canDelete) {
-  body.appendChild(
+  const grid = document.createElement('div');
+  grid.className = 'editor-prop-grid';
+  grid.appendChild(
     field(
       'Player teams',
       selectOf(
@@ -1727,32 +2539,44 @@ function renderSeat(body, api, doc, row, canDelete) {
           doc.playerFriendlyFire = value === 'friendlyFire';
           api.touch();
         }
-      )
+      ),
+      'is-short'
     )
   );
-  const line = document.createElement('div');
-  line.className = 'editor-line';
   const unitIds = Object.keys(doc.units || {});
   const seatUnitPicker = settingsUnitPicker(api, unitIds, row.unitId || '', (value) => {
     row.unitId = value;
     api.touch();
   });
-  line.appendChild(field('Unit', seatUnitPicker, 'is-grow'));
-  line.appendChild(
-    field('Team', selectOf(seatTeamOptions(doc, row), row.team, (value) => {
-      row.team = value | 0;
-      api.touch();
-      api.paint();
-      renderPanel(api.panelRoot(), api);
-    }), 'is-short')
+  grid.appendChild(field('Unit', seatUnitPicker, 'is-short'));
+  grid.appendChild(
+    field(
+      'Team',
+      selectOf(seatTeamOptions(doc, row), row.team, (value) => {
+        row.team = value | 0;
+        api.touch();
+        api.paint();
+        renderPanel(api.panelRoot(), api);
+      }),
+      'is-short'
+    )
   );
-  body.appendChild(line);
+  body.appendChild(grid);
   appendSeatAreaRow(body, api, doc, row);
   if (!canDelete) return;
   const remove = document.createElement('button');
   remove.type = 'button';
   remove.textContent = 'Delete row';
-  remove.addEventListener('click', () => {
+  remove.addEventListener('click', async () => {
+    const yes = api.confirm
+      ? await api.confirm('Delete player seat?', {
+          title: 'Delete',
+          variant: 'danger',
+          okLabel: 'Delete',
+          cancelLabel: 'Cancel',
+        })
+      : true;
+    if (!yes) return;
     doc.playerSpawns = (doc.playerSpawns || []).filter((seat) => seat !== row);
     api.selectSpawnKey('host');
     api.touch();
@@ -1781,36 +2605,53 @@ function renderSpawns(body, api, doc) {
   const waveNum = waveIndex >= 0 ? waveIndex + 1 : Math.max(1, row.wave | 0);
   row.wave = waveNum;
 
-  const line = document.createElement('div');
-  line.className = 'editor-line is-compact-row';
+  const grid = document.createElement('div');
+  grid.className = 'editor-prop-grid';
   const waveInput = numberOf(waveNum, 1, () => {});
   waveInput.disabled = true;
   waveInput.title = 'Locked to rail tab wave ' + waveNum;
-  line.appendChild(field('Wave', waveInput, 'is-short'));
-  line.appendChild(
-    field('Time', numberOf(row.timeStart, 0, (value) => {
-      row.timeStart = Math.max(0, Number(value) || 0);
-      api.touch();
-    }), 'is-short')
+  grid.appendChild(field('Wave', waveInput, 'is-short'));
+  grid.appendChild(
+    field(
+      'Time',
+      numberOf(row.timeStart, 0, (value) => {
+        row.timeStart = Math.max(0, Number(value) || 0);
+        api.touch();
+      }),
+      'is-short'
+    )
   );
   const teamIds = rulesTeamIds(doc);
   const teams = [];
   for (let i = 0; i < teamIds.length; i++) {
     teams.push({ value: String(teamIds[i]), label: String(teamIds[i]) });
   }
-  line.appendChild(
-    field('Team', selectOf(teams, row.team, (value) => {
-      row.team = value | 0;
-      api.touch();
-    }), 'is-short')
+  grid.appendChild(
+    field(
+      'Team',
+      selectOf(teams, row.team, (value) => {
+        row.team = value | 0;
+        api.touch();
+      }),
+      'is-short'
+    )
   );
-  body.appendChild(line);
+  body.appendChild(grid);
   appendWaveSpawnPoints(body, api, doc, row);
 
   const remove = document.createElement('button');
   remove.type = 'button';
   remove.textContent = 'Delete row';
-  remove.addEventListener('click', () => {
+  remove.addEventListener('click', async () => {
+    const yes = api.confirm
+      ? await api.confirm('Delete spawn row?', {
+          title: 'Delete',
+          variant: 'danger',
+          okLabel: 'Delete',
+          cancelLabel: 'Cancel',
+        })
+      : true;
+    if (!yes) return;
     const index = key.slice(5) | 0;
     doc.spawns.splice(index, 1);
     api.selectSpawnKey('');
@@ -1823,25 +2664,35 @@ function renderSpawns(body, api, doc) {
 
 function renderSheet(body, api, doc, map, selectedKey) {
   const rows = mapRecords(map);
-  const current = api.getSheetId(selectedKey) || (rows[0] && rows[0].id) || '';
-  if (current) api.setSheetId(selectedKey, current);
-  const record = rows.find((row) => row.id === (api.getSheetId(selectedKey) || current));
+  let current = api.getSheetId(selectedKey) || '';
+  if (current && !rows.some((row) => row.id === current)) {
+    current = '';
+    api.setSheetId(selectedKey, '');
+  }
+  const record = current ? rows.find((row) => row.id === current) : null;
   if (!record) {
     clearPreviewPool(api.getPack ? api.getPack() : null);
     previewOwnerKey = '';
     previewGeneration += 1;
-    body.appendChild(emptyPreviewFrame());
     const note = document.createElement('p');
     note.className = 'editor-note';
-    note.textContent = 'Add an id from the side tabs. It uses the same template as the others.';
+    note.textContent =
+      rows.length
+        ? 'Select an item to edit.'
+        : 'Add an id from the side tabs. It uses the same template as the others.';
     body.appendChild(note);
     return;
   }
-  body.appendChild(previewFor(api, selectedKey, record));
-  const sheetStats = previewStatusBlock(api, selectedKey, record);
-  if (sheetStats) body.appendChild(sheetStats);
+  // Objects workspace uses the right Live Preview column — no duplicate mid-column preview.
+  const uiMode = api.getUiMode ? api.getUiMode() : '';
+  if (uiMode !== 'objects') {
+    body.appendChild(previewFor(api, selectedKey, record));
+    const sheetStats = previewStatusBlock(api, selectedKey, record);
+    if (sheetStats) body.appendChild(sheetStats);
+  }
   const shape = unionShape(rows);
   const ctx = {
+    inlinePanels: uiMode === 'objects',
     canWear: (itemId) => {
       const item = doc.items && doc.items[itemId];
       if (!item) return false;
@@ -1865,8 +2716,10 @@ function renderSheet(body, api, doc, map, selectedKey) {
       return item && item.kind === 'WEAPON' ? 1 : 0;
     },
     unitLayout: selectedKey === 'unitId',
-    /** Side Settings = compact Quick Inspector; full form is Extended modal. */
-    unitQuick: selectedKey === 'unitId',
+    /** Objects mode = full workspace form (no Expand / no Extended modal). */
+    unitQuick: false,
+    /** Objects: Resist / AI expand inline (no modal overlay). */
+    unitExtendedHost: uiMode === 'objects',
     weaponLoadout: (itemId) => {
       if (!itemId) return false;
       const item = doc.items && doc.items[itemId];
@@ -1914,7 +2767,10 @@ function renderSheet(body, api, doc, map, selectedKey) {
       api.touch();
       renderPanel(api.panelRoot(), api);
     } : null,
-    confirm: (message) => (api.confirm ? api.confirm(message) : Promise.resolve(false)),
+    confirm: (message, opts) =>
+      api.confirm ? api.confirm(message, opts) : Promise.resolve(false),
+    prompt: (message, def, opts) =>
+      api.prompt ? api.prompt(message, def, opts) : Promise.resolve(def),
     touch: (structural) => {
       api.touch();
       api.paint();
@@ -1927,7 +2783,26 @@ function renderSheet(body, api, doc, map, selectedKey) {
     remove: () => {
       delete map[record.id];
       api.setSheetId(selectedKey, '');
-      api.touch();
+      api.touch({ historyLabel: 'Delete Record' });
+      renderPanel(api.panelRoot(), api);
+    },
+    duplicateRecord: (src) => {
+      if (!src || !map) return;
+      const prefix =
+        selectedKey === 'unitId'
+          ? 'Unit'
+          : selectedKey === 'weaponId'
+            ? 'Weapon'
+            : selectedKey === 'skillId'
+              ? 'Skill'
+              : 'Item';
+      const id = nextId(map, prefix);
+      const copy = JSON.parse(JSON.stringify(src));
+      copy.id = id;
+      if (copy.label) copy.label = String(copy.label) + ' Copy';
+      map[id] = copy;
+      api.setSheetId(selectedKey, id);
+      api.touch({ historyLabel: 'Duplicate Record' });
       renderPanel(api.panelRoot(), api);
     },
     trailPreview: (kind, templateId) => {
@@ -1957,12 +2832,25 @@ function renderSheet(body, api, doc, map, selectedKey) {
   };
   if (selectedKey !== 'unitId') {
     renderTyped(body, selectedKey, record, ctx);
-    if (showsCraft(selectedKey, record)) renderCraft(body, api, doc, record);
-    if (showsDrops(selectedKey, record)) renderDropRows(body, api, doc, record, selectedKey);
+    const category = record
+      ? record.pending
+        ? record.pendingCategory || 'Block'
+        : itemCategory(record)
+      : '';
+    if (isEngageableEntityCategory(category)) {
+      renderDropsAndEconomy(body, api, doc, record, selectedKey, {
+        craft: showsCraft(selectedKey, record),
+      });
+    } else {
+      if (showsCraft(selectedKey, record)) renderCraft(body, api, doc, record);
+      if (showsDrops(selectedKey, record)) renderDropRows(body, api, doc, record, selectedKey);
+    }
     return;
   }
+  prependSettingsHeader(body, 'Unit', ctx, record, selectedKey);
+  appendDivider(body);
   renderRecord(body, record, shape, ctx);
-  if (showsDrops(selectedKey, record)) renderDropRows(body, api, doc, record, selectedKey);
+  renderDropsAndEconomy(body, api, doc, record, selectedKey, { craft: false });
 }
 
 function showsCraft(selectedKey, record) {
@@ -1999,122 +2887,196 @@ function showsDrops(selectedKey, record) {
   if (!record || record.pending) return false;
   if (selectedKey === 'unitId') return true;
   if (selectedKey !== 'itemId') return false;
-  return isBlockTabKind(itemCategory(record));
+  const cat = itemCategory(record);
+  return isEngageableEntityCategory(cat) || isBlockTabKind(cat);
 }
 
-function unitDropRows(record) {
-  const rows = [];
-  const list = Array.isArray(record.drops) ? record.drops : [];
-  for (let i = 0; i < list.length; i++) {
-    const row = list[i];
-    if (!row || typeof row !== 'object') continue;
-    rows.push({ id: row.id || '', count: Math.max(1, row.count | 0 || 1) });
+function normalizeDropRow(row) {
+  if (!row || typeof row !== 'object') {
+    return { itemId: '', min: 1, max: 1, chance: 1 };
   }
-  return rows;
+  const itemId = row.itemId || row.id || '';
+  const min = Math.max(1, Number(row.min != null ? row.min : row.count) || 1);
+  const max = Math.max(min, Number(row.max != null ? row.max : min) || min);
+  let chance = Number(row.chance);
+  if (!isFinite(chance)) chance = 1;
+  chance = Math.max(0, Math.min(1, chance));
+  return { itemId, min, max, chance };
 }
 
-function writeUnitDrops(record, rows) {
-  if (!rows.length) {
-    delete record.drops;
-    return;
+/** Unified drops[] for Units / Block / Turret / Vehicle (persists in map JSON). */
+function readLootRows(record) {
+  if (!record) return [];
+  if (!Array.isArray(record.drops)) {
+    if (Array.isArray(record.loot)) record.drops = record.loot.slice();
+    else record.drops = [];
   }
-  record.drops = rows;
-}
-
-function blockDropRows(record) {
-  const rows = [];
-  if (record.dropItemId) {
-    rows.push({
-      id: record.dropItemId,
-      count: Math.max(1, record.dropCount == null ? 1 : (record.dropCount | 0) || 1),
+  // Soft-migrate legacy block single-drop.
+  if (!record.drops.length && record.dropItemId) {
+    record.drops.push({
+      itemId: record.dropItemId,
+      min: Math.max(1, record.dropCount | 0 || 1),
+      max: Math.max(1, record.dropCount | 0 || 1),
+      chance: 1,
     });
   }
-  const extra = Array.isArray(record.editorDrops) ? record.editorDrops : [];
-  for (let i = 0; i < extra.length; i++) {
-    const row = extra[i];
-    if (!row || typeof row !== 'object') continue;
-    rows.push({ id: row.id || '', count: Math.max(1, row.count | 0 || 1) });
+  const out = [];
+  for (let i = 0; i < record.drops.length; i++) {
+    out.push(normalizeDropRow(record.drops[i]));
   }
-  return rows;
+  // Normalize in place so JSON stays clean.
+  record.drops = out;
+  return out;
 }
 
-function writeBlockDrops(record, rows) {
-  if (!rows.length) {
+function writeLootRows(record, rows) {
+  if (!record) return;
+  const cleaned = [];
+  for (let i = 0; i < rows.length; i++) {
+    cleaned.push(normalizeDropRow(rows[i]));
+  }
+  record.drops = cleaned;
+  record.loot = cleaned;
+  // Keep legacy single-drop mirrors for harvest/runtime readers.
+  if (cleaned.length) {
+    record.dropItemId = cleaned[0].itemId || null;
+    record.dropCount = cleaned[0].max || cleaned[0].min || 1;
+  } else {
     delete record.dropItemId;
     delete record.dropCount;
-    delete record.editorDrops;
-    return;
   }
-  record.dropItemId = rows[0].id;
-  record.dropCount = Math.max(1, rows[0].count | 0 || 1);
-  if (rows.length > 1) record.editorDrops = rows.slice(1);
-  else delete record.editorDrops;
+  delete record.editorDrops;
 }
 
-function renderDropRows(body, api, doc, record, selectedKey) {
-  const ids = resourceItemIds(doc.items);
-  const block = selectedKey !== 'unitId';
-  const rows = block ? blockDropRows(record) : unitDropRows(record);
+function renderDropsAndEconomy(body, api, doc, record, selectedKey, opts) {
+  if (!record || record.pending) return;
   appendDivider(body);
-  const dropsWrap = document.createElement('div');
-  dropsWrap.className = 'editor-drops-section';
-  appendSectionTitle(dropsWrap, 'Drops / Loot');
+  const wrap = document.createElement('div');
+  wrap.className = 'editor-drops-section editor-drops-economy is-full-row';
+  appendSectionTitle(wrap, 'Drops & Economy');
+
+  const lootHead = document.createElement('p');
+  lootHead.className = 'editor-note editor-mount-subtitle';
+  lootHead.textContent = 'Drops / Loot';
+  wrap.appendChild(lootHead);
+
+  const ids = resourceItemIds(doc.items);
+  const rows = readLootRows(record);
+  const listGrid = document.createElement('div');
+  listGrid.className = 'editor-list-grid editor-drops-grid';
+  if (rows.length) {
+    const head = document.createElement('div');
+    head.className = 'editor-line is-head is-compact-head editor-drops-row';
+    head.appendChild(columnMark('itemId', 'is-grow'));
+    head.appendChild(columnMark('min', 'is-short'));
+    head.appendChild(columnMark('max', 'is-short'));
+    head.appendChild(columnMark('chance', 'is-short'));
+    head.appendChild(columnMark('', 'is-remove'));
+    listGrid.appendChild(head);
+  }
   for (let i = 0; i < rows.length; i++) {
     const line = document.createElement('div');
-    line.className = 'editor-line is-compact-row';
+    line.className = 'editor-line is-compact-row editor-drops-row';
     const options = [];
     for (let n = 0; n < ids.length; n++) options.push({ value: ids[n], label: ids[n] });
-    if (rows[i].id && ids.indexOf(rows[i].id) < 0) options.unshift({ value: rows[i].id, label: rows[i].id });
+    if (rows[i].itemId && ids.indexOf(rows[i].itemId) < 0) {
+      options.unshift({ value: rows[i].itemId, label: rows[i].itemId });
+    }
     if (!options.length) options.push({ value: '', label: '(none)' });
-    const current = options.some((option) => option.value === rows[i].id) ? rows[i].id : options[0].value;
+    const current = options.some((option) => option.value === rows[i].itemId)
+      ? rows[i].itemId
+      : options[0].value;
     const pick = selectOf(options, current, (value) => {
-      const list = block ? blockDropRows(record) : unitDropRows(record);
+      const list = readLootRows(record);
       if (!list[i]) return;
-      list[i].id = value;
-      if (block) writeBlockDrops(record, list);
-      else writeUnitDrops(record, list);
+      list[i].itemId = value;
+      writeLootRows(record, list);
       api.touch();
     });
-    pick.setAttribute('aria-label', 'Drop item');
-    const count = numberOf(rows[i].count, 1, (value) => {
-      const list = block ? blockDropRows(record) : unitDropRows(record);
+    pick.setAttribute('aria-label', 'Drop itemId');
+    pick.title = 'itemId';
+    const minIn = numberOf(rows[i].min, 1, (value) => {
+      const list = readLootRows(record);
       if (!list[i]) return;
-      list[i].count = Math.max(1, value | 0);
-      if (block) writeBlockDrops(record, list);
-      else writeUnitDrops(record, list);
+      list[i].min = Math.max(1, value | 0);
+      if (list[i].max < list[i].min) list[i].max = list[i].min;
+      writeLootRows(record, list);
       api.touch();
     });
-    count.setAttribute('aria-label', 'Drop count');
-    line.appendChild(field('', pick, 'is-grow'));
-    line.appendChild(field('', count, 'is-short'));
-    line.appendChild(
-      xButton('Remove drop', () => {
-        const list = block ? blockDropRows(record) : unitDropRows(record);
-        list.splice(i, 1);
-        if (block) writeBlockDrops(record, list);
-        else writeUnitDrops(record, list);
-        api.touch();
-        renderPanel(api.panelRoot(), api);
-      })
-    );
-    dropsWrap.appendChild(line);
+    minIn.setAttribute('aria-label', 'Drop min');
+    minIn.placeholder = 'min';
+    minIn.title = 'min';
+    const maxIn = numberOf(rows[i].max, 1, (value) => {
+      const list = readLootRows(record);
+      if (!list[i]) return;
+      list[i].max = Math.max(list[i].min || 1, value | 0);
+      writeLootRows(record, list);
+      api.touch();
+    });
+    maxIn.setAttribute('aria-label', 'Drop max');
+    maxIn.placeholder = 'max';
+    maxIn.title = 'max';
+    const chanceIn = numberOf(rows[i].chance, 0, (value) => {
+      const list = readLootRows(record);
+      if (!list[i]) return;
+      let c = Number(value);
+      if (!isFinite(c)) c = 1;
+      list[i].chance = Math.max(0, Math.min(1, c));
+      writeLootRows(record, list);
+      api.touch();
+    });
+    chanceIn.step = '0.05';
+    chanceIn.min = '0';
+    chanceIn.max = '1';
+    chanceIn.setAttribute('aria-label', 'Drop chance');
+    chanceIn.placeholder = 'chance';
+    chanceIn.title = 'chance';
+    // Empty labels — column header carries the names (Crafting-style compact rows).
+    line.appendChild(field('', pick, 'is-grow editor-drops-item'));
+    line.appendChild(field('', minIn, 'is-short editor-drops-num'));
+    line.appendChild(field('', maxIn, 'is-short editor-drops-num'));
+    line.appendChild(field('', chanceIn, 'is-short editor-drops-num'));
+    const remove = xButton('Remove drop', () => {
+      const list = readLootRows(record);
+      list.splice(i, 1);
+      writeLootRows(record, list);
+      api.touch();
+      renderPanel(api.panelRoot(), api);
+    });
+    remove.classList.add('editor-drops-remove');
+    line.appendChild(remove);
+    listGrid.appendChild(line);
   }
+  wrap.appendChild(listGrid);
   const add = document.createElement('button');
   add.type = 'button';
-  add.className = 'editor-btn-dark';
-  add.textContent = 'Add';
+  add.className = 'editor-btn-dark editor-list-add';
+  add.textContent = '+ Add Drop';
   add.setAttribute('aria-label', 'Add drop');
   add.addEventListener('click', () => {
-    if (!ids.length) return;
-    const list = block ? blockDropRows(record) : unitDropRows(record);
-    list.push({ id: ids[0], count: 1 });
-    if (block) writeBlockDrops(record, list);
-    else writeUnitDrops(record, list);
+    const list = readLootRows(record);
+    list.push({
+      itemId: ids[0] || '',
+      min: 1,
+      max: 1,
+      chance: 1,
+    });
+    writeLootRows(record, list);
     api.touch();
     renderPanel(api.panelRoot(), api);
   });
-  dropsWrap.appendChild(add);
-  body.appendChild(dropsWrap);
+  wrap.appendChild(add);
+
+  body.appendChild(wrap);
+
+  if (opts && opts.craft) {
+    renderCraft(wrap, api, doc, record, { nested: true });
+  }
+}
+
+/** Legacy entry — redirects to unified loot rows (Weapons/Resource keep craft separate). */
+function renderDropRows(body, api, doc, record, selectedKey) {
+  renderDropsAndEconomy(body, api, doc, record, selectedKey, { craft: false });
 }
 
 function resourceItemIds(items) {
@@ -2132,10 +3094,18 @@ function resourceItemIds(items) {
   return ids;
 }
 
-function renderCraft(body, api, doc, record) {
+function renderCraft(body, api, doc, record, opts) {
   const craft = readEditorCraft(record);
-  appendDivider(body);
-  appendSectionTitle(body, 'Crafting');
+  const nested = !!(opts && opts.nested);
+  if (!nested) {
+    appendDivider(body);
+    appendSectionTitle(body, 'Crafting');
+  } else {
+    const sub = document.createElement('p');
+    sub.className = 'editor-note editor-mount-subtitle';
+    sub.textContent = 'Crafting';
+    body.appendChild(sub);
+  }
   const toggle = document.createElement('input');
   toggle.type = 'checkbox';
   toggle.checked = craft.on;
@@ -2190,7 +3160,8 @@ function renderCraft(body, api, doc, record) {
   }
   const add = document.createElement('button');
   add.type = 'button';
-  add.textContent = 'Add';
+  add.className = 'editor-list-add';
+  add.textContent = '+ Add';
   add.addEventListener('click', () => {
     if (!ids.length) return;
     const state = editorCraftOf(record);
@@ -2304,9 +3275,17 @@ function choiceIds(doc, key, current, record, selectedKey) {
     ];
   } else if (key === 'targetPriorityList') {
     ids = collectStrings(units, 'targetPriorityList');
-    if (!ids.length) ids = ['PLAYER', 'TURRET', 'BASE', 'UNIT'];
+    if (!ids.length) {
+      ids = TARGET_PRIORITY_PRESETS.slice().concat(['TURRET', 'BASE', 'UNIT', 'ENEMY_UNIT']);
+    } else {
+      for (let i = 0; i < TARGET_PRIORITY_PRESETS.length; i++) {
+        if (ids.indexOf(TARGET_PRIORITY_PRESETS[i]) < 0) ids.push(TARGET_PRIORITY_PRESETS[i]);
+      }
+    }
   } else if (key === 'preferredRange') {
     ids = ['CLOSE', 'MEDIUM', 'LONG_RANGE'];
+  } else if (key === 'priorityEnum') {
+    ids = ['NONE', 'HQ', 'OUTPOST', 'TURRET', 'WORKER', 'COMBAT', 'VEHICLE', 'RESOURCE'];
   } else if (key === 'aiRole') {
     ids = ['Grunt', 'Sidekick', 'Sniper', 'Vanguard', 'Boss_1v1'];
   } else {
@@ -2384,13 +3363,40 @@ function emptyPreviewFrame() {
 }
 
 /** Mount (or replace) pool sprite inside an existing preview box. */
-function mountEntryIntoPreviewBox(box, entry) {
+function mountEntryIntoPreviewBox(box, entry, tintColor) {
   if (!box || !entry) return false;
   const prev = box.querySelectorAll('img.editor-pool-sprite');
   for (let i = 0; i < prev.length; i++) prev[i].remove();
   const img = mountPoolPreview(entry);
   if (!img) return false;
+  // Share bake frame with mount-aim / detect overlays (SizeView world space).
+  if (entry.viewBox) box.dataset.previewViewBox = entry.viewBox;
+  else delete box.dataset.previewViewBox;
+  if (entry.cx != null && isFinite(entry.cx)) box.dataset.previewCx = String(entry.cx);
+  else delete box.dataset.previewCx;
+  if (entry.cy != null && isFinite(entry.cy)) box.dataset.previewCy = String(entry.cy);
+  else delete box.dataset.previewCy;
+  if (entry.cellSide != null && entry.cellSide > 0) {
+    box.dataset.previewCellSide = String(entry.cellSide);
+  } else delete box.dataset.previewCellSide;
+  if (entry.frameSide != null && entry.frameSide > 0) {
+    box.dataset.previewFrameSide = String(entry.frameSide);
+  } else delete box.dataset.previewFrameSide;
+  if (entry.footW != null && entry.footW > 0) {
+    box.dataset.previewFootW = String(entry.footW);
+  } else delete box.dataset.previewFootW;
+  if (entry.footH != null && entry.footH > 0) {
+    box.dataset.previewFootH = String(entry.footH);
+  } else delete box.dataset.previewFootH;
+  if (Array.isArray(entry.pivots) && entry.pivots.length) {
+    try {
+      box.dataset.previewPivots = JSON.stringify(entry.pivots);
+    } catch (_) {
+      delete box.dataset.previewPivots;
+    }
+  } else delete box.dataset.previewPivots;
   box.appendChild(img);
+  applyArtColorTint(box, tintColor);
   return true;
 }
 
@@ -2427,6 +3433,7 @@ function previewFor(api, key, record, opts) {
   if (key === 'artGroup') {
     return artGroupPoolPreview(api, record && record.artId, record, onReady);
   }
+  if (key === 'skillId') return skillPreview(api, record, onReady);
   if (key === 'unitId') return unitPreview(api, record, onReady);
   if (key === 'weaponId') {
     if (record && record.pending && record.pendingCategory === 'Melee') {
@@ -2446,7 +3453,7 @@ function previewFor(api, key, record, opts) {
         (record && record.id) ||
         '';
       const weapon = weaponRecordOf(doc, wid) || record;
-      return weaponPreview(api, weapon, onReady);
+      return weaponPreview(api, weapon, onReady, record);
     }
     if (category === 'Vehicle') {
       return vehicleCompositePreview(api, record, onReady);
@@ -2474,9 +3481,24 @@ function previewFor(api, key, record, opts) {
   return colorPreview(recordSwatch(record));
 }
 
+function drawDetectRadiusGizmo(_box, _record) {
+  // Detect circle shares the SizeView overlay SVG in drawMountAimOverlay.
+}
+
 /** Attach pool sprite or swatch; refresh panel when lazy-bake finishes. */
-function attachPoolPreview(api, frame, entry) {
-  if (entry) mountEntryIntoPreviewBox(frame.box, entry);
+function attachPoolPreview(api, frame, entry, mountRecord) {
+  const tint =
+    (mountRecord && mountRecord.color) ||
+    (entry && entry.tintColor) ||
+    '';
+  if (entry) mountEntryIntoPreviewBox(frame.box, entry, tint);
+  if (mountRecord && frame && frame.box) {
+    const pack = api && api.getPack ? api.getPack() : null;
+    requestAnimationFrame(() => {
+      drawMountAimOverlay(frame.box, mountRecord, pack);
+      drawDetectRadiusGizmo(frame.box, mountRecord);
+    });
+  }
   return frame.wrap;
 }
 
@@ -2490,7 +3512,13 @@ function refreshWhenReady(api) {
       const root = api.panelRoot ? api.panelRoot() : null;
       const box = root && root.querySelector('.editor-settings .editor-preview-box');
       if (entry && box) {
-        mountEntryIntoPreviewBox(box, entry);
+        const target = sheetLivePreviewTarget(api);
+        const tint = (target && target.def && target.def.color) || '';
+        mountEntryIntoPreviewBox(box, entry, tint);
+        const pack = api.getPack ? api.getPack() : null;
+        if (target && target.def) {
+          requestAnimationFrame(() => drawMountAimOverlay(box, target.def, pack));
+        }
         return;
       }
       // Cache landed but no entry arg — soft remount via panel refresh coalesce.
@@ -2523,7 +3551,7 @@ function artGroupPoolPreview(api, artId, record, onReady) {
   }
   const ready = onReady || refreshWhenReady(api);
   const entry = ensureArtGroupPoolEntry(pack, groupId, ready);
-  return attachPoolPreview(api, frame, entry);
+  return attachPoolPreview(api, frame, entry, record);
 }
 
 /** Vest/Helmet/Shield: Unit + item → pixel. */
@@ -2535,18 +3563,18 @@ function wearPreview(api, record, onReady) {
   }
   const ready = onReady || refreshWhenReady(api);
   const entry = ensureWearPoolEntry(pack, record, ready);
-  return attachPoolPreview(api, frame, entry);
+  return attachPoolPreview(api, frame, entry, record);
 }
 
 /** Block / Turret: BlockArt + optional weapon → pixel. */
 function structurePoolPreview(api, record, onReady) {
-  const frame = previewFrame();
+  const frame = previewFrame(previewExpandOpts(api, 'itemId', record));
   frame.box.classList.add('is-structure');
   const pack = api.getPack ? api.getPack() : null;
   const doc = api.getDoc ? api.getDoc() : null;
   const ready = onReady || refreshWhenReady(api);
   const entry = ensureStructurePoolEntry(pack, doc, record, ready);
-  if (entry) return attachPoolPreview(api, frame, entry);
+  if (entry) return attachPoolPreview(api, frame, entry, record);
   // No art yet / still baking: swatch only. Never call structurePreview here —
   // that used to recurse (structurePreview → structurePoolPreview) and freeze Add.
   if (!resolveBlockArtId(record) && !(record && record.weaponId)) {
@@ -2555,12 +3583,13 @@ function structurePoolPreview(api, record, onReady) {
     swatch.style.background = cssColor(recordSwatch(record));
     frame.box.appendChild(swatch);
   }
+  requestAnimationFrame(() => drawMountAimOverlay(frame.box, record, pack));
   return frame.wrap;
 }
 
 /** Vehicle: hull + unit + weapon → pixel. */
 function vehicleCompositePreview(api, record, onReady) {
-  const frame = previewFrame();
+  const frame = previewFrame(previewExpandOpts(api, 'itemId', record));
   const artId = record && typeof record.artId === 'string' ? record.artId.trim() : '';
   if (!artId) {
     const swatch = document.createElement('div');
@@ -2573,7 +3602,7 @@ function vehicleCompositePreview(api, record, onReady) {
   const doc = api.getDoc ? api.getDoc() : null;
   const ready = onReady || refreshWhenReady(api);
   const entry = ensureVehiclePoolEntry(pack, record, doc, ready);
-  return attachPoolPreview(api, frame, entry);
+  return attachPoolPreview(api, frame, entry, record);
 }
 
 function pushStat(lines, label, value) {
@@ -2587,6 +3616,7 @@ function previewStatusLines(api, key, record) {
   const lines = [];
 
   if (key === 'unitId') {
+    if (record.id) pushStat(lines, 'Id', record.id);
     if (Array.isArray(record.hpRange) && record.hpRange.length >= 2) {
       pushStat(lines, 'HP', record.hpRange[0] + ' – ' + record.hpRange[1]);
     } else if (record.maxHp != null) {
@@ -2594,6 +3624,9 @@ function previewStatusLines(api, key, record) {
     }
     if (record.speed != null) pushStat(lines, 'Speed', record.speed);
     if (record.armorType) pushStat(lines, 'Armor', record.armorType);
+    if (record.senseRadiusPath != null) {
+      pushStat(lines, 'Detect', Number(record.senseRadiusPath).toFixed(2) + ' blocks');
+    }
     const skills =
       (Array.isArray(record.activeSkills) && record.activeSkills) ||
       (Array.isArray(record.skills) && record.skills) ||
@@ -2640,6 +3673,7 @@ function previewStatusLines(api, key, record) {
   // itemId — Block / Turret / Base / other
   const cat =
     record.pending ? record.pendingCategory || 'Block' : itemCategory(record);
+  if (record.id) pushStat(lines, 'Id', record.id);
   if (record.maxHp != null) pushStat(lines, 'HP', record.maxHp);
   if (record.armorType) pushStat(lines, 'Armor', record.armorType);
   if (cat === 'Turret' || record.isTurret || cat === 'Base' || cat === 'Vehicle') {
@@ -2659,7 +3693,29 @@ function previewStatusLines(api, key, record) {
       if (w && w.cooldownSec != null) pushStat(lines, 'Cooldown', w.cooldownSec + 's');
     }
     if (record.fireSyncMode) pushStat(lines, 'Fire sync', record.fireSyncMode);
-    if (record.detectRadius != null) pushStat(lines, 'Detect', record.detectRadius);
+    if (record.detectRadius != null) {
+      const blocks = Number(record.detectRadius) / 64;
+      pushStat(
+        lines,
+        'Detect',
+        record.detectRadius +
+          (isFinite(blocks) ? ' (' + Number(blocks.toFixed(2)) + ' blocks)' : '')
+      );
+    }
+    const turnRates = Array.isArray(record.weaponMounts)
+      ? record.weaponMounts
+          .map((m) => (m && m.turretTurnRate != null ? Number(m.turretTurnRate) : null))
+          .filter((n) => n != null && isFinite(n))
+      : [];
+    if (turnRates.length) {
+      pushStat(
+        lines,
+        'Turn',
+        turnRates.map((n) => n.toFixed(1) + ' rad/s').join(', ')
+      );
+    } else if (record.turnRateRadPerSec != null) {
+      pushStat(lines, 'Turn', Number(record.turnRateRadPerSec).toFixed(2) + ' rad/s');
+    }
     if (record.artId && api.getPack) {
       const pivots = countTurretPivots(api.getPack(), record.artId);
       if (pivots > 0) {
@@ -2679,19 +3735,35 @@ function previewStatusLines(api, key, record) {
     const w = weaponRecordOf(doc, wid);
     if (w) return previewStatusLines(api, 'weaponId', w);
   } else {
-    pushStat(lines, 'Type', cat);
+    pushStat(lines, 'Type', cat || 'Item');
     if (record.pierceCost != null) pushStat(lines, 'Pierce cost', record.pierceCost);
     if (record.footprint) {
       const fp = record.footprint;
       pushStat(lines, 'Footprint', (fp.w || 1) + '×' + (fp.h || 1));
     }
   }
+  if (!lines.length && record.id) pushStat(lines, 'Id', record.id);
   return lines;
 }
 
 function previewStatusBlock(api, key, record) {
   const lines = previewStatusLines(api, key, record);
   if (!lines.length) return null;
+  const wrap = document.createElement('div');
+  wrap.className = 'editor-preview-stats-wrap';
+  const toggle = document.createElement('button');
+  toggle.type = 'button';
+  toggle.className = 'editor-preview-stats-toggle';
+  const label = document.createElement('span');
+  label.textContent = 'Stats';
+  const chev = document.createElement('span');
+  chev.textContent = '▾';
+  toggle.appendChild(label);
+  toggle.appendChild(chev);
+  toggle.addEventListener('click', () => {
+    const collapsed = wrap.classList.toggle('is-collapsed');
+    chev.textContent = collapsed ? '▸' : '▾';
+  });
   const box = document.createElement('div');
   box.className = 'editor-preview-stats';
   for (let i = 0; i < lines.length; i++) {
@@ -2700,30 +3772,69 @@ function previewStatusBlock(api, key, record) {
     row.textContent = lines[i];
     box.appendChild(row);
   }
-  return box;
+  wrap.appendChild(toggle);
+  wrap.appendChild(box);
+  return wrap;
 }
 
 function previewFrame(opts) {
   const wrap = document.createElement('div');
   wrap.className = 'editor-preview';
-  if (opts && opts.expand) {
-    const bar = document.createElement('div');
-    bar.className = 'editor-preview-toolbar';
-    const expand = document.createElement('button');
-    expand.type = 'button';
-    expand.className = 'editor-btn-dark editor-preview-expand';
-    expand.textContent = 'Expand';
-    expand.title = 'Open Unit Extended Settings (full form)';
-    expand.addEventListener('click', () => {
-      if (opts.onExpand) opts.onExpand();
-    });
-    bar.appendChild(expand);
-    wrap.appendChild(bar);
+  let toolbar = null;
+  if (opts && (opts.expand || opts.previewHostControl)) {
+    toolbar = document.createElement('div');
+    toolbar.className = 'editor-preview-toolbar';
+    if (opts.expand) {
+      const expand = document.createElement('button');
+      expand.type = 'button';
+      expand.className = 'editor-btn-dark editor-preview-expand ui-bevel';
+      expand.textContent = 'Expand';
+      expand.title = 'Open this record in Objects mode';
+      expand.addEventListener('click', () => {
+        if (opts.onExpand) opts.onExpand();
+      });
+      toolbar.appendChild(expand);
+    }
+    if (opts.previewHostControl) toolbar.appendChild(opts.previewHostControl);
+    wrap.appendChild(toolbar);
   }
   const box = document.createElement('div');
   box.className = 'editor-preview-box';
   wrap.appendChild(box);
-  return { wrap: wrap, box: box };
+  return { wrap: wrap, box: box, toolbar: toolbar };
+}
+
+/** Skill Live Preview / Trail — iconId / artId, else clear SK placeholder. */
+function skillPreview(api, record, onReady) {
+  const frame = previewFrame(previewExpandOpts(api, 'skillId', record));
+  frame.box.classList.add('is-skill');
+  const pack = api.getPack ? api.getPack() : null;
+  const icon =
+    (record && typeof record.iconId === 'string' && record.iconId.trim()) ||
+    (record && typeof record.artId === 'string' && record.artId.trim()) ||
+    '';
+  if (icon) {
+    const ready = onReady || refreshWhenReady(api);
+    const entry = ensureArtGroupPoolEntry(pack, icon, ready);
+    if (entry) return attachPoolPreview(api, frame, entry);
+    attachPoolPreview(api, frame, null);
+  }
+  if (!frame.box.childNodes.length) {
+    const ph = document.createElement('div');
+    ph.className = 'editor-skill-placeholder';
+    const glyph = document.createElement('span');
+    glyph.className = 'editor-skill-placeholder-glyph';
+    glyph.textContent = 'SK';
+    const label = document.createElement('span');
+    label.className = 'editor-skill-placeholder-label';
+    label.textContent = formatCatalogId(
+      (record && (record.label || record.id)) || 'Skill'
+    );
+    ph.appendChild(glyph);
+    ph.appendChild(label);
+    frame.box.appendChild(ph);
+  }
+  return frame.wrap;
 }
 
 function colorPreview(color) {
@@ -2797,13 +3908,116 @@ function previewCaption(text) {
   return note;
 }
 
-function weaponPreview(api, record, onReady) {
-  const frame = previewFrame();
+function refreshLivePreviewOnly(api) {
+  if (api && typeof api.touch === 'function') api.touch(false);
+  syncObjectsLivePreview(api);
+}
+
+function weaponPreviewHostControl(record, api) {
+  if (!record) return null;
+  if (!record.previewHost) record.previewHost = 'unit';
+  const wrap = document.createElement('label');
+  wrap.className = 'editor-preview-host-wrap';
+  const cap = document.createElement('span');
+  cap.textContent = 'Host';
+  wrap.appendChild(cap);
+  const sel = document.createElement('select');
+  sel.setAttribute('aria-label', 'Preview Host');
+  [
+    { value: 'unit', label: 'Unit' },
+    { value: 'empty', label: 'Weapon Only' },
+  ].forEach((row) => {
+    const opt = document.createElement('option');
+    opt.value = row.value;
+    opt.textContent = row.label;
+    if (row.value === record.previewHost) opt.selected = true;
+    sel.appendChild(opt);
+  });
+  sel.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+  sel.addEventListener('click', (ev) => ev.stopPropagation());
+  sel.addEventListener('change', () => {
+    record.previewHost = sel.value || 'unit';
+    refreshLivePreviewOnly(api);
+  });
+  wrap.appendChild(sel);
+  return wrap;
+}
+
+function weaponHoldControl(record, api) {
+  if (!record) return null;
+  const wrap = document.createElement('label');
+  wrap.className = 'editor-preview-hold-wrap';
+  const cap = document.createElement('span');
+  cap.textContent = 'Hold';
+  wrap.appendChild(cap);
+  const sel = document.createElement('select');
+  sel.setAttribute('aria-label', 'Hold style');
+  const current = shownWeaponHold(record);
+  ['hold_Gun', 'hold_Gun_2'].forEach((id) => {
+    const opt = document.createElement('option');
+    opt.value = id;
+    opt.textContent = id;
+    if (id === current) opt.selected = true;
+    sel.appendChild(opt);
+  });
+  sel.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+  sel.addEventListener('click', (ev) => ev.stopPropagation());
+  sel.addEventListener('change', () => {
+    record.holdStyle = sel.value || 'hold_Gun';
+    refreshLivePreviewOnly(api);
+  });
+  wrap.appendChild(sel);
+  return wrap;
+}
+
+/** Units Live Preview — pose toggle (does not rewrite loadout weapon holdStyle). */
+function unitHoldControl(record, api) {
+  if (!record) return null;
+  if (record.previewHoldStyle !== 'hold_Gun' && record.previewHoldStyle !== 'hold_Gun_2') {
+    record.previewHoldStyle = 'hold_Gun';
+  }
+  const wrap = document.createElement('label');
+  wrap.className = 'editor-preview-hold-wrap';
+  const cap = document.createElement('span');
+  cap.textContent = 'Hold';
+  wrap.appendChild(cap);
+  const sel = document.createElement('select');
+  sel.setAttribute('aria-label', 'Unit hold pose');
+  ['hold_Gun', 'hold_Gun_2'].forEach((id) => {
+    const opt = document.createElement('option');
+    opt.value = id;
+    opt.textContent = id;
+    if (id === record.previewHoldStyle) opt.selected = true;
+    sel.appendChild(opt);
+  });
+  sel.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+  sel.addEventListener('click', (ev) => ev.stopPropagation());
+  sel.addEventListener('change', () => {
+    record.previewHoldStyle = sel.value || 'hold_Gun';
+    refreshLivePreviewOnly(api);
+  });
+  wrap.appendChild(sel);
+  return wrap;
+}
+
+function weaponPreview(api, record, onReady, expandRecord) {
+  const expandSrc = expandRecord || record;
+  const baseOpts =
+    previewExpandOpts(
+      api,
+      expandRecord && expandRecord !== record ? 'itemId' : 'weaponId',
+      expandSrc
+    ) || {};
+  const frame = previewFrame(
+    Object.assign({}, baseOpts, {
+      previewHostControl: weaponPreviewHostControl(record, api),
+    })
+  );
   frame.box.classList.add('is-weapon-hold');
   const pack = api.getPack ? api.getPack() : null;
   const ready = onReady || refreshWhenReady(api);
   const entry = ensureWeaponHeldPoolEntry(pack, record, ready);
-  return attachPoolPreview(api, frame, entry);
+  return attachPoolPreview(api, frame, entry, record);
 }
 
 function structurePreview(api, record) {
@@ -2924,14 +4138,11 @@ function unitSettingsCtx(api, doc) {
 /** Settings + Trail/placed: same ensureUnitPoolEntry → modelHoldNodes layer stack. */
 function unitPreview(api, record, onReady) {
   const doc = api.getDoc ? api.getDoc() : null;
-  const frame = previewFrame({
-    expand: true,
-    onExpand: () => openUnitFullSettingsOverlay(record, unitSettingsCtx(api, doc)),
-  });
+  const frame = previewFrame(previewExpandOpts(api, 'unitId', record));
   const pack = api.getPack ? api.getPack() : null;
   const ready = onReady || refreshWhenReady(api);
   const pooled = ensureUnitPoolEntry(pack, doc, record, ready);
-  if (pooled) mountEntryIntoPreviewBox(frame.box, pooled);
+  if (pooled) mountEntryIntoPreviewBox(frame.box, pooled, record && record.color);
   frame.wrap.appendChild(previewCaption(unitCaption(doc, record)));
   return frame.wrap;
 }
@@ -2973,65 +4184,78 @@ function resizeTeams(teams, count) {
   }
 }
 
-function renderRelationGroup(body, teams, api, key, otherKey, activeClass, title) {
-  appendDivider(body);
-  appendSectionTitle(body, title);
-  if (teams.length < 2) {
-    const note = document.createElement('p');
-    note.className = 'editor-note';
-    note.textContent = 'Need 2+ teams.';
-    body.appendChild(note);
-    return;
+function nextForceId(forces) {
+  let max = 0;
+  for (let i = 0; i < forces.length; i++) {
+    const id = forces[i] && forces[i].id | 0;
+    if (id > max) max = id;
+  }
+  return max + 1;
+}
+
+/** Recompute symmetric allyTo/hostileTo from doc.forces (sim still reads teams only). */
+function compileTeamRelationsFromForces(doc) {
+  const teams = Array.isArray(doc.teams) ? doc.teams : [];
+  const forces = Array.isArray(doc.forces) ? doc.forces : [];
+  for (let i = 0; i < teams.length; i++) {
+    if (!teams[i]) continue;
+    teams[i].allyTo = [];
+    teams[i].hostileTo = [];
+  }
+  const byId = Object.create(null);
+  for (let i = 0; i < teams.length; i++) {
+    if (teams[i] && teams[i].id) byId[teams[i].id] = teams[i];
+  }
+  const forceOf = Object.create(null);
+  for (let f = 0; f < forces.length; f++) {
+    const force = forces[f];
+    if (!force || !Array.isArray(force.teamIds)) continue;
+    for (let t = 0; t < force.teamIds.length; t++) {
+      forceOf[force.teamIds[t]] = force;
+    }
   }
   for (let i = 0; i < teams.length; i++) {
-    const team = teams[i];
-    if (!Array.isArray(team[key])) team[key] = [];
-    if (!Array.isArray(team[otherKey])) team[otherKey] = [];
-    const row = document.createElement('div');
-    row.className = 'editor-relation-row';
-    const owner = document.createElement('span');
-    owner.className = 'editor-relation-owner';
-    owner.textContent = 'Team ' + team.id;
-    row.appendChild(owner);
-
-    const chips = document.createElement('div');
-    chips.className = 'editor-chip-group';
+    const a = teams[i];
+    if (!a) continue;
     for (let j = 0; j < teams.length; j++) {
-      const other = teams[j];
-      if (!other || other.id === team.id) continue;
-      const on = team[key].indexOf(other.id) >= 0;
-      const chip = document.createElement('button');
-      chip.type = 'button';
-      chip.className = on ? 'editor-chip ' + activeClass : 'editor-chip';
-      chip.textContent = 'Team ' + other.id;
-      chip.setAttribute('aria-pressed', on ? 'true' : 'false');
-      chip.addEventListener('click', () => {
-        const idx = team[key].indexOf(other.id);
-        if (idx >= 0) {
-          team[key].splice(idx, 1);
-          // Mirror off on the other team (two-way relation).
-          if (!Array.isArray(other[key])) other[key] = [];
-          const back = other[key].indexOf(team.id);
-          if (back >= 0) other[key].splice(back, 1);
-        } else {
-          team[key].push(other.id);
-          const opp = team[otherKey].indexOf(other.id);
-          if (opp >= 0) team[otherKey].splice(opp, 1);
-          // Mirror on — relation is symmetric.
-          if (!Array.isArray(other[key])) other[key] = [];
-          if (other[key].indexOf(team.id) < 0) other[key].push(team.id);
-          if (!Array.isArray(other[otherKey])) other[otherKey] = [];
-          const otherOpp = other[otherKey].indexOf(team.id);
-          if (otherOpp >= 0) other[otherKey].splice(otherOpp, 1);
-        }
-        api.touch();
-        renderPanel(api.panelRoot(), api);
-      });
-      chips.appendChild(chip);
+      const b = teams[j];
+      if (!b || a.id === b.id) continue;
+      const fa = forceOf[a.id];
+      const fb = forceOf[b.id];
+      let ally = false;
+      if (fa && fb && fa === fb && fa.allied !== false) ally = true;
+      if (ally) {
+        if (a.allyTo.indexOf(b.id) < 0) a.allyTo.push(b.id);
+      } else if (a.hostileTo.indexOf(b.id) < 0) {
+        a.hostileTo.push(b.id);
+      }
     }
-    row.appendChild(chips);
-    body.appendChild(row);
   }
+}
+
+/** Reconstruct doc.forces from existing allyTo when missing (old maps). */
+function ensureForcesFromTeams(doc) {
+  if (Array.isArray(doc.forces) && doc.forces.length) return;
+  const teams = Array.isArray(doc.teams) ? doc.teams : [];
+  const forces = [];
+  const assigned = Object.create(null);
+  let fid = 1;
+  for (let i = 0; i < teams.length; i++) {
+    const t = teams[i];
+    if (!t || assigned[t.id]) continue;
+    const allies = Array.isArray(t.allyTo) ? t.allyTo.filter((id) => !assigned[id]) : [];
+    const memberIds = [t.id].concat(allies);
+    for (let m = 0; m < memberIds.length; m++) assigned[memberIds[m]] = true;
+    forces.push({
+      id: fid++,
+      name: memberIds.length > 1 ? 'Force ' + (fid - 1) : 'Force ' + (fid - 1),
+      allied: memberIds.length > 1,
+      sharedVision: false,
+      teamIds: memberIds,
+    });
+  }
+  doc.forces = forces;
+  compileTeamRelationsFromForces(doc);
 }
 
 function renderPlayerRules(body, api, doc) {
@@ -3039,51 +4263,258 @@ function renderPlayerRules(body, api, doc) {
   if (doc.teams.length > TEAM_ROW_CAP) {
     resizeTeams(doc.teams, TEAM_ROW_CAP);
   }
-  const countInput = document.createElement('input');
-  countInput.type = 'number';
-  countInput.min = '0';
-  countInput.max = String(TEAM_ROW_CAP);
-  countInput.value = String(doc.teams.length);
-  countInput.addEventListener('change', () => {
-    const next = Math.max(0, Math.min(TEAM_ROW_CAP, countInput.value | 0));
-    countInput.value = String(next);
-    resizeTeams(doc.teams, next);
+  ensureForcesFromTeams(doc);
+  if (!Array.isArray(doc.forces)) doc.forces = [];
+  const teams = doc.teams;
+  const forces = doc.forces;
+  const refresh = () => {
+    compileTeamRelationsFromForces(doc);
     api.touch();
     renderPanel(api.panelRoot(), api);
-  });
-  body.appendChild(field('Teams', countInput, 'is-short'));
+  };
 
-  const teams = doc.teams;
-  const tags = document.createElement('div');
-  tags.className = 'editor-team-tags';
+  // —— Players / Teams ——
+  const teamHead = document.createElement('div');
+  teamHead.className = 'editor-team-head is-full-row';
+  const teamTitle = document.createElement('p');
+  teamTitle.className = 'editor-note';
+  teamTitle.textContent = 'Players / Teams (' + teams.length + '/' + TEAM_ROW_CAP + ')';
+  teamHead.appendChild(teamTitle);
+  const addTeam = document.createElement('button');
+  addTeam.type = 'button';
+  addTeam.className = 'editor-list-add';
+  addTeam.textContent = '+ Add Team';
+  addTeam.disabled = teams.length >= TEAM_ROW_CAP;
+  addTeam.addEventListener('click', () => {
+    if (teams.length >= TEAM_ROW_CAP) return;
+    resizeTeams(teams, teams.length + 1);
+    const newest = teams[teams.length - 1];
+    if (newest) {
+      if (!newest.color) newest.color = '#c8c0b0';
+      if (!newest.controller) newest.controller = teams.length === 1 ? 'Player' : 'Bot';
+    }
+    refresh();
+  });
+  teamHead.appendChild(addTeam);
+  body.appendChild(teamHead);
+
   for (let i = 0; i < teams.length; i++) {
     const team = teams[i];
     if (!team.name) team.name = 'Team ' + team.id;
-    const tag = document.createElement('label');
-    tag.className = 'editor-team-tag';
-    const cap = document.createElement('span');
-    cap.textContent = 'Team ' + team.id + ' · ';
+    if (!team.color) team.color = '#c8c0b0';
+    if (!team.controller) team.controller = i === 0 ? 'Player' : 'Bot';
+    if (!Array.isArray(team.allyTo)) team.allyTo = [];
+    if (!Array.isArray(team.hostileTo)) team.hostileTo = [];
+
+    const row = document.createElement('div');
+    row.className = 'editor-team-row is-full-row';
+    const idLab = document.createElement('span');
+    idLab.className = 'editor-team-id';
+    idLab.textContent = 'Team ' + team.id;
+    row.appendChild(idLab);
+
     const nameInput = document.createElement('input');
     nameInput.type = 'text';
     nameInput.value = team.name;
-    nameInput.title = 'Display name only — logic uses team index/id';
+    nameInput.className = 'editor-team-name-input';
     nameInput.addEventListener('change', () => {
       team.name = nameInput.value.trim() || 'Team ' + team.id;
       api.touch();
     });
-    tag.appendChild(cap);
-    tag.appendChild(nameInput);
-    tags.appendChild(tag);
-  }
-  body.appendChild(tags);
+    row.appendChild(nameInput);
 
-  renderRelationGroup(body, teams, api, 'hostileTo', 'allyTo', 'is-hostile-on', 'Hostile');
-  renderRelationGroup(body, teams, api, 'allyTo', 'hostileTo', 'is-ally-on', 'Ally');
+    const colorInput = document.createElement('input');
+    colorInput.type = 'color';
+    colorInput.className = 'editor-team-color';
+    colorInput.value = /^#/.test(team.color) ? team.color : '#c8c0b0';
+    colorInput.title = 'Team color';
+    colorInput.addEventListener('change', () => {
+      team.color = colorInput.value;
+      api.touch();
+    });
+    row.appendChild(colorInput);
+
+    const ctrl = document.createElement('select');
+    ctrl.className = 'editor-team-controller';
+    ['Player', 'Bot', 'Neutral'].forEach((c) => {
+      const opt = document.createElement('option');
+      opt.value = c;
+      opt.textContent = c;
+      if (c === team.controller) opt.selected = true;
+      ctrl.appendChild(opt);
+    });
+    ctrl.addEventListener('change', () => {
+      team.controller = ctrl.value || 'Bot';
+      api.touch();
+    });
+    row.appendChild(ctrl);
+
+    const removeTeam = document.createElement('button');
+    removeTeam.type = 'button';
+    removeTeam.className = 'editor-btn-danger editor-team-remove';
+    removeTeam.textContent = '×';
+    removeTeam.addEventListener('click', () => {
+      const removedId = team.id;
+      teams.splice(i, 1);
+      for (let f = 0; f < forces.length; f++) {
+        if (!forces[f] || !Array.isArray(forces[f].teamIds)) continue;
+        forces[f].teamIds = forces[f].teamIds.filter((id) => id !== removedId);
+      }
+      refresh();
+    });
+    row.appendChild(removeTeam);
+    body.appendChild(row);
+  }
+
+  appendDivider(body);
+
+  // —— Forces ——
+  const forceHead = document.createElement('div');
+  forceHead.className = 'editor-team-head is-full-row';
+  const forceTitle = document.createElement('p');
+  forceTitle.className = 'editor-note';
+  forceTitle.textContent = 'Forces (' + forces.length + ')';
+  forceHead.appendChild(forceTitle);
+  const addForce = document.createElement('button');
+  addForce.type = 'button';
+  addForce.className = 'editor-list-add';
+  addForce.textContent = '+ Add Force';
+  addForce.addEventListener('click', () => {
+    forces.push({
+      id: nextForceId(forces),
+      name: 'Force ' + (forces.length + 1),
+      allied: true,
+      sharedVision: false,
+      teamIds: [],
+    });
+    refresh();
+  });
+  forceHead.appendChild(addForce);
+  body.appendChild(forceHead);
+
+  const forceCards = document.createElement('div');
+  forceCards.className = 'editor-force-cards is-full-row';
+
+  for (let fi = 0; fi < forces.length; fi++) {
+    const force = forces[fi];
+    if (!force.teamIds) force.teamIds = [];
+    if (force.allied == null) force.allied = true;
+    if (force.sharedVision == null) force.sharedVision = false;
+    if (!force.name) force.name = 'Force ' + force.id;
+
+    const card = document.createElement('div');
+    card.className = 'editor-force-card';
+
+    const cardHead = document.createElement('div');
+    cardHead.className = 'editor-force-card-head';
+    const nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.value = force.name;
+    nameInput.addEventListener('change', () => {
+      force.name = nameInput.value.trim() || 'Force ' + force.id;
+      api.touch();
+    });
+    cardHead.appendChild(nameInput);
+    const removeForce = document.createElement('button');
+    removeForce.type = 'button';
+    removeForce.className = 'editor-btn-danger';
+    removeForce.textContent = '×';
+    removeForce.addEventListener('click', () => {
+      forces.splice(fi, 1);
+      refresh();
+    });
+    cardHead.appendChild(removeForce);
+    card.appendChild(cardHead);
+
+    const alliedLab = document.createElement('label');
+    alliedLab.className = 'is-check';
+    const alliedCb = document.createElement('input');
+    alliedCb.type = 'checkbox';
+    alliedCb.checked = force.allied !== false;
+    alliedCb.addEventListener('change', () => {
+      force.allied = alliedCb.checked;
+      refresh();
+    });
+    alliedLab.appendChild(alliedCb);
+    alliedLab.appendChild(document.createTextNode(' Allied'));
+    card.appendChild(alliedLab);
+    // Shared Vision / Fog of War is not implemented in runtime yet — do not render dead UI.
+    force.sharedVision = false;
+
+    const chips = document.createElement('div');
+    chips.className = 'editor-force-team-chips';
+    for (let ti = 0; ti < force.teamIds.length; ti++) {
+      const tid = force.teamIds[ti];
+      const trow = teams.find((t) => t && t.id === tid);
+      const chip = document.createElement('span');
+      chip.className = 'editor-force-chip';
+      chip.textContent = trow
+        ? 'Team ' + tid + (trow.name ? ' · ' + trow.name : '')
+        : 'Team ' + tid;
+      const x = document.createElement('button');
+      x.type = 'button';
+      x.className = 'editor-btn-danger';
+      x.textContent = '×';
+      x.addEventListener('click', () => {
+        force.teamIds = force.teamIds.filter((id) => id !== tid);
+        refresh();
+      });
+      chip.appendChild(x);
+      chips.appendChild(chip);
+    }
+    card.appendChild(chips);
+
+    const assignLine = document.createElement('div');
+    assignLine.className = 'editor-line is-compact-row';
+    const sel = document.createElement('select');
+    const blank = document.createElement('option');
+    blank.value = '';
+    blank.textContent = 'Assign Team';
+    sel.appendChild(blank);
+    const assigned = Object.create(null);
+    for (let f = 0; f < forces.length; f++) {
+      const ids = (forces[f] && forces[f].teamIds) || [];
+      for (let k = 0; k < ids.length; k++) assigned[ids[k]] = true;
+    }
+    for (let j = 0; j < teams.length; j++) {
+      const t = teams[j];
+      if (!t || assigned[t.id]) continue;
+      const opt = document.createElement('option');
+      opt.value = String(t.id);
+      opt.textContent = 'Team ' + t.id + (t.name ? ' · ' + t.name : '');
+      sel.appendChild(opt);
+    }
+    const addBtn = document.createElement('button');
+    addBtn.type = 'button';
+    addBtn.className = 'editor-list-add';
+    addBtn.textContent = '+';
+    const assign = () => {
+      const id = sel.value | 0;
+      if (!id) return;
+      // Remove from other forces first.
+      for (let f = 0; f < forces.length; f++) {
+        if (!forces[f] || !Array.isArray(forces[f].teamIds)) continue;
+        forces[f].teamIds = forces[f].teamIds.filter((x) => x !== id);
+      }
+      if (force.teamIds.indexOf(id) < 0) force.teamIds.push(id);
+      refresh();
+    };
+    addBtn.addEventListener('click', assign);
+    sel.addEventListener('change', () => {
+      if (sel.value) assign();
+    });
+    assignLine.appendChild(sel);
+    assignLine.appendChild(addBtn);
+    card.appendChild(assignLine);
+    forceCards.appendChild(card);
+  }
+  body.appendChild(forceCards);
 
   appendDivider(body);
   const natureNote = document.createElement('p');
   natureNote.className = 'editor-note';
-  natureNote.textContent = 'Nature: Neutral map resources.';
+  natureNote.textContent =
+    'Nature / Team 0 = built-in Neutral map resources (outside removable Team 1..N). Allies/enemies compile into doc.teams for gameplay.';
   body.appendChild(natureNote);
 }
 
@@ -3323,18 +4754,26 @@ function renderArmorTypeTable(body, api, doc) {
   body.appendChild(card);
 
   appendDivider(body);
-  renderMatrixTypeEditor(body, api, doc, 'Armor Types', cols, 'New armor (e.g. HEAVY)', {
+
+  const typeCols = document.createElement('div');
+  typeCols.className = 'editor-matrix-type-cols is-full-row';
+  const armorCol = document.createElement('div');
+  armorCol.className = 'editor-matrix-type-col';
+  const damageCol = document.createElement('div');
+  damageCol.className = 'editor-matrix-type-col';
+  renderMatrixTypeEditor(armorCol, api, doc, 'Armor Types', cols, 'New armor (e.g. HEAVY)', {
     add: (val) => addArmorType(doc, val),
     rename: (prev, next) => renameArmorType(doc, prev, next),
     remove: (name) => removeArmorType(doc, name),
   });
-
-  appendDivider(body);
-  renderMatrixTypeEditor(body, api, doc, 'Damage Types', rows, 'New damage (e.g. FIRE)', {
+  renderMatrixTypeEditor(damageCol, api, doc, 'Damage Types', rows, 'New damage (e.g. FIRE)', {
     add: (val) => addDamageType(doc, val),
     rename: (prev, next) => renameDamageType(doc, prev, next),
     remove: (name) => removeDamageType(doc, name),
   });
+  typeCols.appendChild(armorCol);
+  typeCols.appendChild(damageCol);
+  body.appendChild(typeCols);
 }
 
 function openDamageMatrixModal(api, doc) {
@@ -3438,7 +4877,10 @@ function openDamageMatrixModal(api, doc) {
 function matchNumbers(body, api, rules) {
   // Rule = win/lose + optional secondary toggles. Spawn owns wave timing/units.
   // Architecture (groups, dodge) and FlatLand spawn formula stay in pack — not here.
-  body.appendChild(
+  const grid = document.createElement('div');
+  grid.className = 'editor-prop-grid';
+
+  grid.appendChild(
     field(
       'Base destroyed',
       selectOf(
@@ -3451,7 +4893,8 @@ function matchNumbers(body, api, rules) {
           rules.loseMode = value | 0;
           api.touch();
         }
-      )
+      ),
+      'is-short'
     )
   );
 
@@ -3462,7 +4905,7 @@ function matchNumbers(body, api, rules) {
     rules.lastStand = last.checked;
     api.touch();
   });
-  body.appendChild(field('Last stand', last));
+  grid.appendChild(field('Last stand', last, 'is-check'));
 
   const winByWaves =
     rules.winByWaves === true ||
@@ -3478,20 +4921,21 @@ function matchNumbers(body, api, rules) {
     api.touch();
     renderPanel(api.panelRoot(), api);
   });
-  body.appendChild(field('Win by waves', winToggle));
+  grid.appendChild(field('Win by waves', winToggle, 'is-check'));
 
   if (winToggle.checked) {
-    body.appendChild(
+    grid.appendChild(
       field(
         'Waves to win',
         numberOf(rules.targetWaveToWin > 0 ? rules.targetWaveToWin : 5, 1, (value) => {
           rules.targetWaveToWin = Math.max(1, Number(value) || 1);
           rules.winByWaves = true;
           api.touch();
-        })
+        }),
+        'is-short'
       )
     );
-    body.appendChild(
+    grid.appendChild(
       field(
         'Win when',
         selectOf(
@@ -3506,12 +4950,13 @@ function matchNumbers(body, api, rules) {
             rules.waveWinMode = value;
             api.touch();
           }
-        )
+        ),
+        'is-short'
       )
     );
   }
 
-  body.appendChild(
+  grid.appendChild(
     field(
       'Wave advance',
       selectOf(
@@ -3527,7 +4972,8 @@ function matchNumbers(body, api, rules) {
           rules.waveAdvanceMode = value;
           api.touch();
         }
-      )
+      ),
+      'is-short'
     )
   );
 
@@ -3538,5 +4984,6 @@ function matchNumbers(body, api, rules) {
     rules.botInfiniteAmmo = botInf.checked;
     api.touch();
   });
-  body.appendChild(field('Bot inf ammo', botInf));
+  grid.appendChild(field('Bot inf ammo', botInf, 'is-check'));
+  body.appendChild(grid);
 }

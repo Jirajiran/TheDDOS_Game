@@ -141,22 +141,41 @@ export function distToBlockAABB(px, py, b) {
 }
 
 /**
- * Nearest interactable block within radius (door / gen / factory / base).
- * Exported for UI peeks; mutation stays in tryInteract / take* helpers.
+ * Best interactable block within radius (door / gen / factory / base).
+ * Scores distance + facing raycast so overlapping footprints resolve to what
+ * the player is looking at (not only Euclidean nearest).
  */
 
 export function findInteractTarget(match, unit, radius = GAME_PACK.interactRadius) {
   if (!match || !unit) return null;
+  const face =
+    unit.facingRad != null && Number.isFinite(unit.facingRad)
+      ? unit.facingRad
+      : unit.aimRad != null
+        ? unit.aimRad
+        : 0;
+  const fx = Math.cos(face);
+  const fy = Math.sin(face);
   let best = null;
-  let bestD = radius;
+  let bestScore = -Infinity;
   for (let i = 0; i < match.blocks.length; i++) {
     const b = match.blocks[i];
     if (!b.alive) continue;
     if (!(b.canToggle || b.isGen || b.isFactory || b.isDefeatCondition)) continue;
     const d = distToBlockAABB(unit.x, unit.y, b);
-    if (d > bestD) continue;
-    best = b;
-    bestD = d;
+    if (d > radius) continue;
+    const cx = (b.x || 0) + (b.w || 64) * 0.5;
+    const cy = (b.y || 0) + (b.h || 64) * 0.5;
+    const dx = cx - unit.x;
+    const dy = cy - unit.y;
+    const len = Math.hypot(dx, dy) || 1;
+    const facingDot = (dx / len) * fx + (dy / len) * fy;
+    // Prefer in-front targets; soft-penalize behind. Closer still wins when aligned.
+    const score = facingDot * 120 - d;
+    if (score > bestScore) {
+      bestScore = score;
+      best = b;
+    }
   }
   return best;
 }
@@ -541,7 +560,11 @@ export function updateBlockSystems(match, dt) {
       }
     }
 
-    // Inherent BaseBlock multi-resource generators
+    // Skill-driven Generate / Produce (from attached skills on Block/Turret/Vehicle hosts).
+    tickBlockGenerateSkills(match, b, dt);
+    tickBlockProduceSkills(match, b, dt);
+
+    // Inherent BaseBlock multi-resource generators (legacy; also fed by migration).
     if (b.generatorList && b.generatorList.length) {
       for (let g = 0; g < b.generatorList.length; g++) {
         const gen = b.generatorList[g];
@@ -552,6 +575,90 @@ export function updateBlockSystems(match, dt) {
         }
       }
       if (b.isDefeatCondition) syncBaseStorageFromGenerators(b);
+    }
+  }
+}
+
+function resolveMatchSkillsMap(match) {
+  const doc = (match && (match.editorMapDoc || match.mapDoc)) || null;
+  return doc && doc.skills ? doc.skills : null;
+}
+
+/** Resolve GENERATE_RESOURCE skill effects attached to a placeable. */
+function tickBlockGenerateSkills(match, block, dt) {
+  if (!block || !block.alive || !Array.isArray(block.skills) || !block.skills.length) return;
+  const skillsMap = resolveMatchSkillsMap(match);
+  if (!skillsMap) return;
+  if (!block._skillGenTimers) block._skillGenTimers = Object.create(null);
+  for (let i = 0; i < block.skills.length; i++) {
+    const sid = block.skills[i];
+    if (typeof sid !== 'string' || !sid) continue;
+    const def = skillsMap[sid];
+    if (!def || def.pending) continue;
+    const effect = def.effect || {};
+    const isGen =
+      effect.type === 'GENERATE_RESOURCE' ||
+      def.effectType === 'Generate';
+    if (!isGen) continue;
+    const interval = Math.max(0.25, Number(effect.intervalSec) || Number(def.cooldownSec) || 30);
+    const amount = Math.max(1, Number(effect.amount) || 1);
+    const itemId = effect.itemId || '';
+    if (!block._skillGenTimers[sid]) block._skillGenTimers[sid] = interval;
+    block._skillGenTimers[sid] -= dt;
+    if (block._skillGenTimers[sid] > 0) continue;
+    block._skillGenTimers[sid] = interval;
+    // Mirror into genStock when this is a Gen host; else grow generatorList row.
+    if (block.isGen || block.genRate) {
+      block.genStock = Math.min(block.genStockMax || 64, (block.genStock || 0) + amount);
+      if (itemId && block.genRate && !block.genRate.itemId) block.genRate.itemId = itemId;
+    } else if (Array.isArray(block.generatorList)) {
+      let row = null;
+      for (let g = 0; g < block.generatorList.length; g++) {
+        if (block.generatorList[g] && block.generatorList[g].itemId === itemId) {
+          row = block.generatorList[g];
+          break;
+        }
+      }
+      if (!row && itemId) {
+        row = { itemId, amount, intervalSec: interval, stock: 0, timer: interval };
+        block.generatorList.push(row);
+      }
+      if (row) row.stock = Math.min(64, (row.stock || 0) + amount);
+    }
+  }
+}
+
+/** Resolve PRODUCE_UNIT skill effects — queues factory-style timer when idle. */
+function tickBlockProduceSkills(match, block, dt) {
+  if (!block || !block.alive || !Array.isArray(block.skills) || !block.skills.length) return;
+  const skillsMap = resolveMatchSkillsMap(match);
+  if (!skillsMap) return;
+  if (!block._skillProdTimers) block._skillProdTimers = Object.create(null);
+  for (let i = 0; i < block.skills.length; i++) {
+    const sid = block.skills[i];
+    if (typeof sid !== 'string' || !sid) continue;
+    const def = skillsMap[sid];
+    if (!def || def.pending) continue;
+    const effect = def.effect || {};
+    const isProd =
+      effect.type === 'PRODUCE_UNIT' ||
+      def.effectType === 'Produce';
+    if (!isProd) continue;
+    const interval = Math.max(0.5, Number(effect.intervalSec) || Number(def.cooldownSec) || 45);
+    if (!block._skillProdTimers[sid]) block._skillProdTimers[sid] = interval;
+    block._skillProdTimers[sid] -= dt;
+    if (block._skillProdTimers[sid] > 0) continue;
+    block._skillProdTimers[sid] = interval;
+    // Mark factory hosts ready / refresh busy timer when Produce fires.
+    if (block.isFactory && !block.factoryBusy) {
+      block.factoryTimer = 0;
+      block._produceReady = true;
+      block._produceUnitId = effect.unitId || '';
+      block._produceAmount = Math.max(1, Number(effect.amount) || 1);
+    } else if (!block.isFactory) {
+      block._produceReady = true;
+      block._produceUnitId = effect.unitId || '';
+      block._produceAmount = Math.max(1, Number(effect.amount) || 1);
     }
   }
 }

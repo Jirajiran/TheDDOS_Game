@@ -22,6 +22,7 @@ import {
   worldToBlocks,
   blocksToWorld,
 } from './defaultMapFactory.js';
+import { attachTooltip } from './uiTooltip.js';
 
 const TEXT_KEYS = { id: true, label: true, description: true };
 const SPEED_BLOCKS_MIN = 0.01;
@@ -90,13 +91,18 @@ export const UNIT_MODEL_IDS = [
 
 export const UNIT_MODEL_CUSTOM = 'model.unit.custom';
 
-const CUSTOM_PART_DEFAULTS = Object.freeze({
-  bodyArtId: 'Asset_Body_1',
-  armArtId: 'Asset_Arm_Default_1',
-  eyeArtId: 'Asset_Eye_1',
+/** Schema defaults for custom unit parts / priority (C1–C2) — pack may override later. */
+export const UNIT_SCHEMA_DEFAULTS = Object.freeze({
+  bodyArtId: '',
+  armArtId: '',
+  eyeArtId: '',
   topArtId: '',
   bottomArtId: '',
+  priorityScore: 5,
+  priorityEnum: 'COMBAT',
 });
+
+const CUSTOM_PART_DEFAULTS = UNIT_SCHEMA_DEFAULTS;
 
 /** Ensure Dev custom part ids exist when model is custom. */
 export function ensureCustomUnitParts(record) {
@@ -106,6 +112,15 @@ export function ensureCustomUnitParts(record) {
   if (!record.eyeArtId) record.eyeArtId = CUSTOM_PART_DEFAULTS.eyeArtId;
   if (record.topArtId == null) record.topArtId = CUSTOM_PART_DEFAULTS.topArtId;
   if (record.bottomArtId == null) record.bottomArtId = CUSTOM_PART_DEFAULTS.bottomArtId;
+  if (!Array.isArray(record.topArtIds)) {
+    record.topArtIds = record.topArtId ? [String(record.topArtId)] : [];
+  }
+  if (!Array.isArray(record.bottomArtIds)) {
+    record.bottomArtIds = record.bottomArtId ? [String(record.bottomArtId)] : [];
+  }
+  // Keep single-id mirrors in sync with first layer (compat).
+  record.topArtId = record.topArtIds[0] || '';
+  record.bottomArtId = record.bottomArtIds[0] || '';
 }
 
 const WEAPON_CHOICE_KEYS = {
@@ -181,41 +196,57 @@ function mergeShape(a, b) {
 const FIELD_HELP = {
   id: 'Stable catalog id referenced by maps, loadouts, craft, and spawns. Renaming retargets linked rows.',
   label: 'Human-readable name in editor lists and UI. Does not change the catalog id.',
-  color: 'Swatch used in list thumbs and simple block previews on the map.',
+  color: 'Artwork tint for this record (editor preview + gameplay). Blank/default = untinted.',
+  bulletColor: 'Tint applied to bulletArtId projectiles (editor + gameplay).',
   model:
     'Preset (default_1..6) or custom — all assemble on Template_PlaceHold + Asset_* parts.',
   bodyArtId: 'Custom Dev: body plate from Unit_Catalog (Asset_Body_1..4).',
   armArtId:
     'Custom Dev: arm pack from Unit_Catalog (Asset_Arm_Default_1..4 → Asset_Arm_1|2).',
   eyeArtId: 'Custom Dev: eye plate from Unit_Catalog (Asset_Eye_1..6).',
-  topArtId: 'Custom Dev: optional top/helmet overlay (Asset_Top_*).',
-  bottomArtId: 'Custom Dev: optional bottom outfit art id (empty = none).',
+  topArtId: 'Custom Dev: optional top/helmet overlay (Asset_Top_*). Up to 3 layers via topArtIds.',
+  bottomArtId: 'Custom Dev: optional bottom outfit. Up to 3 layers via bottomArtIds.',
+  topArtIds: 'Ordered Top layers (≤3) composited on Template_PlaceHold.',
+  bottomArtIds: 'Ordered Bottom layers (≤3) composited on Template_PlaceHold.',
   hpRange: 'Min/max HP roll for this unit template when it spawns or is placed.',
   speed: 'Walk speed in blocks per second (1 block = 64px). Min 0.01, max 64. Stored as world units internally.',
   turnRateRadPerSec: 'Vehicle hull turn rate (rad/s). Facing slews toward move intent — no snap. Collider nose leads.',
   bulletSpeedPxSec: 'Bullet speed in blocks per second (same scale as walk Speed). Stored as world px/s.',
   'Bullet Spd (blocks/s)': 'Bullet speed in blocks per second (1 block = 64px).',
   'Speed (blocks/s)': 'Walk speed in blocks per second (1 block = 64px).',
-  priorityScore: 'Target importance 1–10 for AI scoring (higher = more attractive). Shared by units and placeables.',
+  priorityScore: 'Numeric target weight 1–10 for AI scoring (higher = more attractive).',
+  priorityEnum:
+    'WC3-style target class (HQ, OUTPOST, TURRET, WORKER, COMBAT, VEHICLE, RESOURCE, NONE). Used with targetPriorityList.',
   'Bot inf ammo': 'Non-player units skip mag consume while firing (not 999 ammo). Player still uses normal mags.',
   armorType: 'Armor column in the damage matrix. Multipliers below show damage×armor for this type.',
   preferredRange: 'AI preferred fight distance band (closer / mid / far) for this unit.',
-  skills: 'Skill ids granted to this unit (passive or activatable).',
-  startingLoadout: 'Starting inventory rows (items/weapons) this unit holds when it spawns. Hover a row to preview it in Trail.',
+  skills: 'Skill ids granted to this unit/placeable (passive, activatable, Generate, Produce).',
+  startingLoadout: 'Starting inventory rows. Cap 6 without Backpack; backpack unlocks bonus slots.',
   currentSlot: 'Which loadout slot index is held/active first when the unit appears.',
   weaponId: 'Legacy single gun id — mirrored from weaponMounts[0]. Prefer Weapon Mounts (Shared / Per-Mount) for Base / Turret / Vehicle.',
   fireSyncMode: 'simultaneous = all mounts fire together; staggered = offset per Pivot_turrent.',
-  baseAimDeg: 'Rest aim angle of this mount in degrees (0 = east, CCW).',
-  fireArcDeg: 'Max sweep cone in degrees for this mount (360 = free).',
-  turretTurnRate: 'Mount slew speed in rad/s.',
+  'Fire sync': 'simultaneous = all mounts fire together; staggered = offset per Pivot_turrent.',
+  baseAimDeg: 'Rest aim angle of this mount in degrees (0 = art forward / +Y, CCW). Shown as aim ray in Live Preview.',
+  'Base aim (°)': 'Rest aim angle of this mount in degrees (0 = east / +X, CCW).',
+  fireArcDeg: 'Max sweep cone in degrees for this mount (360 = free). Semi-transparent in Live Preview.',
+  'Fire arc (°)': 'Max sweep cone in degrees for this mount (360 = free).',
+  turretTurnRate: 'Mount slew speed in rad/s toward targets inside the fire arc.',
+  'Turn rate (rad/s)': 'Mount slew speed in rad/s toward targets inside the fire arc.',
+  targetPriority: 'Mount target class preset (HOSTILE, CLOSEST, PLAYER, VEHICLE, STRUCTURE, …).',
+  'Target priority': 'Mount target class preset (HOSTILE, CLOSEST, PLAYER, VEHICLE, STRUCTURE, …).',
   defaultWeapon: 'Fallback gun id if loadout has no weapon. Set on the Units tab loadout when possible.',
   footprint: 'Occupied size in L3 cells (64×64). Minimum 1×1. Used for place overlap.',
   w: 'Footprint width in L3 cells (1 cell = 64×64). Minimum 1. Block art scales to W×H when the SVG has a single SizeView.',
   h: 'Footprint height in L3 cells (1 cell = 64×64). Minimum 1. Block art scales to W×H when the SVG has a single SizeView.',
-  iconId: 'HUD / hotbar slot icon from Icon_Catalog.svg. Separate from artId (world / held object art).',
+  iconId: 'HUD / hotbar / inventory icon from Icon_Catalog.svg. Separate from artId (world / held object art).',
   maxHp: 'Maximum hit points for this placeable template. Placed instances copy this as Max HP.',
-  detectRadius: 'How far a turret searches for targets (editor shows blocks; 1 block = 64px).',
+  detectRadius: 'How far a turret/vehicle searches for targets (editor shows blocks; 1 block = 64px).',
+  'Detect Rad (blocks)': 'Detect radius in blocks (1 block = 64px). Drawn as a circle gizmo in Live Preview.',
   senseRadiusPath: 'Unit detect radius in blocks (stored as path fractions for runtime sense).',
+  spreadDeg: 'Weapon cone spread in degrees.',
+  'Spread (°)': 'Weapon cone spread in degrees.',
+  muzzleLeadSec: 'Seconds of muzzle lead before the projectile/beam appears.',
+  'Muzzle lead': 'Seconds of muzzle lead before the projectile/beam appears.',
   aiRole: 'Perception / reaction role — limits how sharp the bot feels without cheating rules.',
   reactionTimeSec: 'Delay before the bot reacts to new threats (seconds).',
   morale: 'Bravery 0–1. Lower morale retreats sooner when pressured.',
@@ -252,7 +283,7 @@ const FIELD_HELP = {
   armorSlot: 'TOP = hat/helmet (Asset_Top_*). VEST = body vest — vest arms draw over skin arms.',
   artId: 'World / held art group for this sheet type only (filtered — not the whole catalog). Empty = no invented art. Slot icons use iconId.',
   modelId: 'Vehicle closed model only (model.vehicle.*). Unit sheet uses model (model.unit.*).',
-  previewHost: 'Weapon Settings preview: unit = skin under gun; empty = gun only.',
+  previewHost: 'Live Preview host: unit = skin under gun; empty = gun only.',
   mobilityHpRatio: 'Hull HP ratio that triggers Mobility immobilized state.',
   mobilityRepairChance: 'Deterministic wrench repair success chance (0–1).',
   brokenClearSec: 'Seconds before a Broken wreck is cleared from the match.',
@@ -260,6 +291,8 @@ const FIELD_HELP = {
   startUnitDriven: 'Unit template that starts seated as driver (Driven). Empty = Nature/Empty.',
   bulletArtId: 'Projectile tracer art (Bullet_* from ItemHold) for this weapon only.',
   shotFrameArtId: 'Muzzle/shot frame art (Weapon_Turrent_*_Frame_shot) for this weapon.',
+  'Defense (Resist %)': 'Extra damage reduction after Damage × Armor Matrix (Final = Base × Matrix × (1 − Resist%/100)).',
+  resistPercent: 'Extra damage reduction after Damage × Armor Matrix (Final = Base × Matrix × (1 − Resist%/100)).',
 };
 
 /** Append damage×armor multipliers for an armor column. */
@@ -419,13 +452,18 @@ export function toReadableLabel(str) {
     targetType: 'Target Type',
     effectType: 'Effect Type',
     priorityScore: 'Priority',
+    priorityEnum: 'Priority Class',
     generatorList: 'Gen List',
     genRate: 'Gen Rate',
     canToggle: 'Toggle',
     skillId: 'Skill',
+    skills: 'Skills',
+    activeSkills: 'Skills',
     typeId: 'Type ID',
     weaponId: 'Weapon',
     footprint: 'Size',
+    w: 'Size W',
+    h: 'Size H',
     // Never surface as "Tile" in Skills / forms.
     tile: 'Size',
     Tile: 'Size',
@@ -460,7 +498,12 @@ const CROSS_SHEET_HELP = {
 function field(label, control, kind, helpCtx) {
   const wrap = document.createElement('label');
   if (kind) wrap.className = kind;
-  if (label) wrap.textContent = toReadableLabel(label);
+  if (label) {
+    const titleSpan = document.createElement('span');
+    titleSpan.className = 'editor-field-label';
+    titleSpan.textContent = toReadableLabel(label);
+    wrap.appendChild(titleSpan);
+  }
   const resolveHelp = () => {
     const value = helpCtx && typeof helpCtx.getValue === 'function' ? helpCtx.getValue() : '';
     const doc = helpCtx && helpCtx.doc ? helpCtx.doc : null;
@@ -468,11 +511,11 @@ function field(label, control, kind, helpCtx) {
   };
   const help = resolveHelp();
   if (help) {
-    wrap.title = help;
     wrap.dataset.fieldHelp = help;
+    wrap.dataset.tooltipText = help;
+    attachTooltip(wrap, resolveHelp);
     wrap.addEventListener('pointerenter', () => {
       const next = resolveHelp();
-      wrap.title = next;
       const warn =
         (helpCtx && helpCtx.warn) ||
         CROSS_SHEET_HELP[label] ||
@@ -493,14 +536,14 @@ function field(label, control, kind, helpCtx) {
 
 export function appendDivider(parent) {
   const hr = document.createElement('hr');
-  hr.className = 'editor-divider';
+  hr.className = 'editor-divider is-full-row';
   parent.appendChild(hr);
   return hr;
 }
 
 export function appendSectionTitle(parent, text) {
   const heading = document.createElement('p');
-  heading.className = 'editor-section-title';
+  heading.className = 'editor-section-title is-full-row';
   heading.textContent = text;
   parent.appendChild(heading);
   return heading;
@@ -531,6 +574,7 @@ function unitFieldKeys(record, shape) {
     'armorType',
     'speed',
     'priorityScore',
+    'priorityEnum',
     'behaviorFlags',
     'allowedGoals',
     'targetPriorityList',
@@ -645,7 +689,9 @@ export function buildCatalogListPicker(opts) {
 
   const labelOf = (id) => (id ? formatId(id) : emptyLabel);
   const syncBtn = () => {
-    btn.textContent = value ? labelOf(value) : emptyLabel;
+    const text = value ? labelOf(value) : emptyLabel;
+    btn.textContent = text;
+    btn.title = text;
   };
   syncBtn();
 
@@ -724,16 +770,16 @@ export function buildCatalogListPicker(opts) {
     if (value && onHoverId) onHoverId(value);
   });
 
-  // Do not clear trail on menu pointerleave — moving toward Trail must not
-  // collapse the open picker / interrupt list pointing.
-  menu.addEventListener('pointerleave', () => {});
+  // Event-driven: leave list → clear hover preview (menu stays open).
+  menu.addEventListener('pointerleave', () => {
+    if (onHoverEnd) onHoverEnd();
+  });
 
   if (typeof document !== 'undefined' && !document.documentElement.dataset.editorCatalogPicker) {
     document.documentElement.dataset.editorCatalogPicker = '1';
     document.addEventListener('pointerdown', (event) => {
       const t = event.target;
       if (t && t.closest && t.closest('.editor-catalog-picker')) return;
-      // Clicks on Trail preview must not close an open art picker mid-select.
       if (t && t.closest && t.closest('#editor-placed-tray')) return;
       document.querySelectorAll('.editor-catalog-picker .tool-picker-menu').forEach((node) => {
         if (node.hidden) return;
@@ -742,6 +788,23 @@ export function buildCatalogListPicker(opts) {
         const otherBtn = host && host.querySelector('.tool-picker-btn');
         if (otherBtn) otherBtn.setAttribute('aria-expanded', 'false');
       });
+      // Outside picker: clear any hover claim (settings/tools).
+      if (typeof window.__editorClearHoverPreview === 'function') {
+        window.__editorClearHoverPreview();
+      }
+    });
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape') return;
+      document.querySelectorAll('.editor-catalog-picker .tool-picker-menu').forEach((node) => {
+        if (node.hidden) return;
+        node.hidden = true;
+        const host = node.closest('.editor-catalog-picker');
+        const otherBtn = host && host.querySelector('.tool-picker-btn');
+        if (otherBtn) otherBtn.setAttribute('aria-expanded', 'false');
+      });
+      if (typeof window.__editorClearHoverPreview === 'function') {
+        window.__editorClearHoverPreview();
+      }
     });
   }
 
@@ -753,7 +816,9 @@ export function buildCatalogListPicker(opts) {
 
 function renderItemLine(parent, row, ctx, onRemove) {
   const line = document.createElement('div');
-  line.className = 'editor-line is-compact-row';
+  line.className = ctx && ctx.loadoutWeapon
+    ? 'editor-line is-compact-row editor-loadout-row'
+    : 'editor-line is-compact-row';
   // startingLoadout: weapons sheet + items (always), not only after a weapon is already picked.
   let choiceIds = [];
   if (ctx.loadoutWeapon && ctx.choices) {
@@ -802,7 +867,7 @@ function renderItemLine(parent, row, ctx, onRemove) {
       ctx.touch(true);
     },
   });
-  line.appendChild(field('', picker, 'is-grow', {
+  line.appendChild(field('', picker, ctx.loadoutWeapon ? 'is-loadout-item' : 'is-grow', {
     doc: ctx.getDoc ? ctx.getDoc() : null,
     getValue: () => picker.getValue(),
   }));
@@ -818,6 +883,7 @@ function renderItemLine(parent, row, ctx, onRemove) {
     input.type = 'number';
     input.min = '1';
     if (cap > 0) input.max = String(cap);
+    if (ctx.loadoutWeapon) input.className = 'editor-loadout-qty';
     input.value = String(count);
     input.addEventListener('change', () => {
       let next = Math.max(1, input.value | 0);
@@ -1038,7 +1104,7 @@ function renderAiGoalsEditor(parent, record, onStructural) {
   record.allowedGoals = normalizeAllowedGoalsList(record.allowedGoals);
   const list = record.allowedGoals;
   const block = document.createElement('div');
-  block.className = 'editor-ai-goals';
+  block.className = 'editor-ai-goals is-full-row';
   const title = document.createElement('p');
   title.className = 'editor-section-title';
   title.textContent = 'Goals (priority + H*)';
@@ -1130,10 +1196,14 @@ function renderAiGoalsEditor(parent, record, onStructural) {
 function renderAiBehaviorBody(body, record, shape, ctx) {
   ensureAiBehaviorData(record);
   body.replaceChildren();
+  // Settings pane: expand inline (no nested scroll). Modal keeps its own scroll host.
+  const inSettings =
+    !!(body.closest && body.closest('.editor-settings')) ||
+    body.classList.contains('editor-ai-inline');
   const scroll = document.createElement('div');
-  scroll.className = 'editor-matrix-scroll';
+  if (!inSettings) scroll.className = 'editor-matrix-scroll';
   const wrap = document.createElement('div');
-  wrap.className = 'editor-fields editor-ai-panel';
+  wrap.className = 'editor-fields editor-ai-panel' + (inSettings ? '' : ' is-full-row');
 
   const refresh = (structural) => {
     // Self-remount AI body; soft-touch so Extended modal is not wiped.
@@ -1141,7 +1211,14 @@ function renderAiBehaviorBody(body, record, shape, ctx) {
     if (ctx && ctx.touch) ctx.touch(false);
   };
 
-  appendSectionTitle(wrap, 'Role & Perception');
+  const subLabel = (text) => {
+    const p = document.createElement('p');
+    p.className = 'editor-ai-sublabel';
+    p.textContent = text;
+    wrap.appendChild(p);
+  };
+
+  subLabel('Role & Perception');
   const roleGrid = document.createElement('div');
   roleGrid.className = 'editor-ai-grid';
   appendAiSelect(roleGrid, 'AI Role', AI_ROLES.slice(), record.aiRole || 'Grunt', (next) => {
@@ -1162,22 +1239,73 @@ function renderAiBehaviorBody(body, record, shape, ctx) {
 
   const archRow = document.createElement('div');
   archRow.className = 'editor-ai-grid';
-  const archKeys = Object.keys(AI_ARCHETYPES);
+  const doc = ctx && ctx.getDoc ? ctx.getDoc() : null;
+  if (doc && (!doc.aiTemplates || typeof doc.aiTemplates !== 'object')) {
+    doc.aiTemplates = {};
+  }
+  const customKeys = doc && doc.aiTemplates ? Object.keys(doc.aiTemplates) : [];
+  const archKeys = Object.keys(AI_ARCHETYPES).concat(
+    customKeys.filter((k) => !AI_ARCHETYPES[k])
+  );
   appendAiSelect(archRow, 'Apply Archetype Template', archKeys, archKeys[0], () => {});
   const applyArch = document.createElement('button');
   applyArch.type = 'button';
   applyArch.className = 'editor-btn-dark';
   applyArch.textContent = 'Apply Template';
+  applyArch.title = 'Stamp archetype values onto this unit (not locked — edit freely after)';
   applyArch.addEventListener('click', () => {
     const select = archRow.querySelector('select');
-    applyAiArchetype(record, select && select.value);
+    const key = select && select.value;
+    if (key && doc && doc.aiTemplates && doc.aiTemplates[key] && !AI_ARCHETYPES[key]) {
+      const tpl = doc.aiTemplates[key];
+      record.aiRole = tpl.role || record.aiRole;
+      if (tpl.reactionTimeSec != null) record.reactionTimeSec = tpl.reactionTimeSec;
+      if (tpl.morale != null) record.morale = tpl.morale;
+      if (tpl.fleeOnAllyCasualties != null) {
+        record.fleeOnAllyCasualties = !!tpl.fleeOnAllyCasualties;
+      }
+      if (Array.isArray(tpl.allowedGoals)) {
+        record.allowedGoals = JSON.parse(JSON.stringify(tpl.allowedGoals));
+      }
+      if (tpl.behaviorFlags && typeof tpl.behaviorFlags === 'object') {
+        record.behaviorFlags = Object.assign({}, tpl.behaviorFlags);
+      }
+    } else {
+      applyAiArchetype(record, key);
+    }
     refresh(true);
   });
   archRow.appendChild(applyArch);
+  const saveArch = document.createElement('button');
+  saveArch.type = 'button';
+  saveArch.className = 'editor-btn-dark';
+  saveArch.textContent = 'Save as Template';
+  saveArch.title = 'Store current AI values on this map (doc.aiTemplates)';
+  saveArch.addEventListener('click', async () => {
+    if (!doc) return;
+    if (!doc.aiTemplates || typeof doc.aiTemplates !== 'object') doc.aiTemplates = {};
+    let name = record.aiRole || 'Custom';
+    if (ctx && typeof ctx.prompt === 'function') {
+      name = await ctx.prompt('Template name', name, { title: 'Save AI Template' });
+    }
+    if (!name || !String(name).trim()) return;
+    const id = String(name).trim().replace(/\s+/g, '_');
+    doc.aiTemplates[id] = {
+      role: record.aiRole || 'Grunt',
+      reactionTimeSec: record.reactionTimeSec,
+      morale: record.morale,
+      fleeOnAllyCasualties: !!record.fleeOnAllyCasualties,
+      allowedGoals: JSON.parse(JSON.stringify(record.allowedGoals || [])),
+      behaviorFlags: Object.assign({}, record.behaviorFlags || {}),
+    };
+    if (ctx.touch) ctx.touch(true);
+    refresh(true);
+  });
+  archRow.appendChild(saveArch);
   wrap.appendChild(archRow);
 
   appendDivider(wrap);
-  appendSectionTitle(wrap, 'Morale');
+  subLabel('Morale & Behavior');
   const moraleGrid = document.createElement('div');
   moraleGrid.className = 'editor-ai-grid';
   appendAiNumberField(
@@ -1203,7 +1331,12 @@ function renderAiBehaviorBody(body, record, shape, ctx) {
   renderAiGoalsEditor(wrap, record, refresh);
 
   appendDivider(wrap);
-  appendSectionTitle(wrap, 'Behavior Flags');
+  const flagsBlock = document.createElement('div');
+  flagsBlock.className = 'editor-ai-flags is-full-row';
+  const flagsTitle = document.createElement('p');
+  flagsTitle.className = 'editor-ai-sublabel';
+  flagsTitle.textContent = 'Behavior Flags';
+  flagsBlock.appendChild(flagsTitle);
   const flags = record.behaviorFlags;
   const flagGrid = document.createElement('div');
   flagGrid.className = 'editor-ai-grid';
@@ -1227,7 +1360,7 @@ function renderAiBehaviorBody(body, record, shape, ctx) {
       refresh(false);
     }
   );
-  wrap.appendChild(flagGrid);
+  flagsBlock.appendChild(flagGrid);
   const flagChecks = document.createElement('div');
   flagChecks.className = 'editor-ai-checks';
   appendAiCheckbox(flagChecks, 'Regroup', flags.canRegroup, (v) => {
@@ -1246,14 +1379,19 @@ function renderAiBehaviorBody(body, record, shape, ctx) {
     flags.ignoreNonPathObstacles = v;
     refresh(false);
   });
-  wrap.appendChild(flagChecks);
+  flagsBlock.appendChild(flagChecks);
+  wrap.appendChild(flagsBlock);
 
   appendDivider(wrap);
-  appendSectionTitle(wrap, 'Target Priority');
+  subLabel('Target Priority');
   renderUnitField(wrap, record, shape, ctx, 'targetPriorityList');
 
-  scroll.appendChild(wrap);
-  body.appendChild(scroll);
+  if (inSettings) {
+    body.appendChild(wrap);
+  } else {
+    scroll.appendChild(wrap);
+    body.appendChild(scroll);
+  }
 }
 
 /** Open AI & Behavior in the shared editor modal (same pattern as Damage Matrix). */
@@ -1288,21 +1426,18 @@ function openAiBehaviorModal(record, shape, ctx) {
 }
 
 function renderAiBehaviorPanel(parent, record, shape, ctx) {
-  appendSectionTitle(parent, 'AI Behavior');
-  if (ctx && ctx.unitExtendedHost) {
-    // Inline — avoid nesting into the same editor-matrix-modal host.
-    const host = document.createElement('div');
-    host.className = 'editor-ai-inline';
-    parent.appendChild(host);
-    renderAiBehaviorBody(host, record, shape, ctx);
-    return;
-  }
-  const openBtn = document.createElement('button');
-  openBtn.type = 'button';
-  openBtn.className = 'editor-btn-dark';
-  openBtn.textContent = 'Open AI & Behavior';
-  openBtn.addEventListener('click', () => openAiBehaviorModal(record, shape, ctx));
-  parent.appendChild(openBtn);
+  // Always expand AI & Behavior inline (Objects + Map tray) — never modal-only.
+  appendCollapsible(
+    parent,
+    'AI & Behavior',
+    (body) => {
+      const host = document.createElement('div');
+      host.className = 'editor-ai-inline';
+      body.appendChild(host);
+      renderAiBehaviorBody(host, record, shape, ctx);
+    },
+    true
+  );
 }
 
 /** Drop legacy Unit keys that still hang on old map sheets. */
@@ -1315,8 +1450,24 @@ function migrateUnitRecord(record) {
   if (!record.model || typeof record.model !== 'string') {
     record.model = 'model.unit.default_1';
   }
+  // Always ensure General identity fields exist (legacy Player sheets omit some).
+  if (typeof record.label !== 'string') record.label = record.id || '';
+  if (typeof record.color !== 'string' || !record.color) record.color = '#c8c0b0';
+  if (typeof record.iconId !== 'string') record.iconId = '';
+  if (record.maxHp == null && !Array.isArray(record.hpRange)) record.maxHp = 100;
+  if (typeof record.armorType !== 'string' || !record.armorType) record.armorType = 'DEFAULT';
+  if (record.priorityScore == null || !isFinite(Number(record.priorityScore))) {
+    record.priorityScore = UNIT_SCHEMA_DEFAULTS.priorityScore;
+  }
+  if (typeof record.priorityEnum !== 'string' || !record.priorityEnum) {
+    record.priorityEnum = UNIT_SCHEMA_DEFAULTS.priorityEnum;
+  }
   if (!Array.isArray(record.startingLoadout)) record.startingLoadout = [];
   if (record.currentSlot == null) record.currentSlot = 0;
+  if (!Array.isArray(record.skills)) record.skills = [];
+  if (!Array.isArray(record.drops)) {
+    record.drops = Array.isArray(record.loot) ? record.loot.slice() : [];
+  }
   if (record.model === UNIT_MODEL_CUSTOM) ensureCustomUnitParts(record);
   // Strip obsolete one-off keys that confused old Settings layouts.
   const drop = [
@@ -1380,9 +1531,79 @@ function syncSideUnitQuickForm(record, shape, ctx) {
   renderUnitQuickInspector(host, record, shape, quickCtx);
 }
 
+function renderLayerArtList(td, record, listKey, singleKey, ids, ctx, onPartChange) {
+  ensureCustomUnitParts(record);
+  if (!Array.isArray(record[listKey])) record[listKey] = [];
+  const host = document.createElement('div');
+  host.className = 'editor-layer-art-list';
+  const rebuild = () => {
+    host.replaceChildren();
+    const list = record[listKey];
+    for (let i = 0; i < list.length; i++) {
+      const row = document.createElement('div');
+      row.className = 'editor-line is-compact-row';
+      const idx = i;
+      const picker = buildCatalogListPicker({
+        ids,
+        value: list[idx] || '',
+        allowEmpty: true,
+        emptyLabel: '(none)',
+        formatId: (id) => id,
+        onChange: (id) => {
+          list[idx] = id || '';
+          record[singleKey] = list[0] || '';
+          if (typeof onPartChange === 'function') onPartChange();
+          if (ctx && ctx.touch) ctx.touch(false);
+        },
+        onHoverId: (id) => {
+          if (!ctx || !ctx.trailPreview || !id) return;
+          ctx.trailPreview('artGroup', id);
+        },
+        onHoverEnd: () => {
+          if (ctx && ctx.trailRelease) ctx.trailRelease();
+        },
+      });
+      const grow = document.createElement('div');
+      grow.className = 'is-grow';
+      grow.appendChild(picker);
+      row.appendChild(grow);
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.className = 'editor-btn-danger';
+      remove.textContent = '×';
+      remove.title = 'Remove layer';
+      remove.addEventListener('click', () => {
+        list.splice(idx, 1);
+        record[singleKey] = list[0] || '';
+        rebuild();
+        if (typeof onPartChange === 'function') onPartChange();
+        if (ctx && ctx.touch) ctx.touch(true);
+      });
+      row.appendChild(remove);
+      host.appendChild(row);
+    }
+    if (list.length < 3) {
+      const add = document.createElement('button');
+      add.type = 'button';
+      add.className = 'editor-list-add';
+      add.textContent = '+ Layer';
+      add.addEventListener('click', () => {
+        list.push(ids[0] || '');
+        record[singleKey] = list[0] || '';
+        rebuild();
+        if (typeof onPartChange === 'function') onPartChange();
+        if (ctx && ctx.touch) ctx.touch(true);
+      });
+      host.appendChild(add);
+    }
+  };
+  rebuild();
+  td.appendChild(host);
+}
+
 /**
  * Custom Parts table on Template_PlaceHold (Body / Arm / Eye / Top / Bottom).
- * Used inside Extended Settings — not a separate modal.
+ * Top/Bottom support up to 3 ordered overlapping layers.
  */
 function renderCustomUnitPartsSection(parent, record, ctx, onPartChange) {
   ensureCustomUnitParts(record);
@@ -1404,26 +1625,32 @@ function renderCustomUnitPartsSection(parent, record, ctx, onPartChange) {
     tr.appendChild(th);
     const td = document.createElement('td');
     const ids = Array.isArray(slot.ids) ? slot.ids.slice() : [];
-    const picker = buildCatalogListPicker({
-      ids,
-      value: record[slot.key] || '',
-      allowEmpty: !slot.required,
-      emptyLabel: '(none)',
-      formatId: (id) => id,
-      onChange: (id) => {
-        record[slot.key] = id || '';
-        if (typeof onPartChange === 'function') onPartChange();
-        if (ctx && ctx.touch) ctx.touch(false);
-      },
-      onHoverId: (id) => {
-        if (!ctx || !ctx.trailPreview || !id) return;
-        ctx.trailPreview('artGroup', id);
-      },
-      onHoverEnd: () => {
-        if (ctx && ctx.trailRelease) ctx.trailRelease();
-      },
-    });
-    td.appendChild(picker);
+    if (slot.key === 'topArtId') {
+      renderLayerArtList(td, record, 'topArtIds', 'topArtId', ids, ctx, onPartChange);
+    } else if (slot.key === 'bottomArtId') {
+      renderLayerArtList(td, record, 'bottomArtIds', 'bottomArtId', ids, ctx, onPartChange);
+    } else {
+      const picker = buildCatalogListPicker({
+        ids,
+        value: record[slot.key] || '',
+        allowEmpty: !slot.required,
+        emptyLabel: '(none)',
+        formatId: (id) => id,
+        onChange: (id) => {
+          record[slot.key] = id || '';
+          if (typeof onPartChange === 'function') onPartChange();
+          if (ctx && ctx.touch) ctx.touch(false);
+        },
+        onHoverId: (id) => {
+          if (!ctx || !ctx.trailPreview || !id) return;
+          ctx.trailPreview('artGroup', id);
+        },
+        onHoverEnd: () => {
+          if (ctx && ctx.trailRelease) ctx.trailRelease();
+        },
+      });
+      td.appendChild(picker);
+    }
     tr.appendChild(td);
     tbody.appendChild(tr);
   }
@@ -1432,7 +1659,7 @@ function renderCustomUnitPartsSection(parent, record, ctx, onPartChange) {
   const note = document.createElement('p');
   note.className = 'editor-note';
   note.textContent =
-    'Body / Arm (Asset_Arm_*) / Eye / Top / Bottom snap onto Template_PlaceHold.';
+    'Body / Arm / Eye / Top(≤3) / Bottom(≤3) snap onto Template_PlaceHold. Switching Model presets clears stale custom override in compose.';
   parent.appendChild(note);
 }
 
@@ -1445,21 +1672,23 @@ function renderUnitQuickInspector(parent, record, shape, ctx) {
   ensureUnitAiFields(record);
 
   const banner = document.createElement('p');
-  banner.className = 'editor-note editor-unit-quick-banner';
+  banner.className = 'editor-note editor-unit-quick-banner is-full-row';
   banner.textContent =
-    'Quick Inspector — Expand opens Unit Extended Settings (full form). Values sync live.';
+    'Quick Inspector — use Objects mode for the full workspace form.';
   parent.appendChild(banner);
 
-  appendSectionTitle(parent, 'Identity');
-  if (ownKey(record, 'id') || hasRecordKey(record, shape, 'id')) {
-    renderUnitField(parent, record, shape, ctx, 'id');
+  appendSectionTitle(parent, 'General');
+  {
+    const idRow = document.createElement('div');
+    idRow.className = 'editor-general-grid editor-engage-general';
+    if (ownKey(record, 'id') || hasRecordKey(record, shape, 'id')) {
+      renderUnitField(idRow, record, shape, ctx, 'id', { identity: true });
+    }
+    if (ownKey(record, 'model')) {
+      renderUnitField(idRow, record, shape, ctx, 'model', { identity: true });
+    }
+    parent.appendChild(idRow);
   }
-  if (ownKey(record, 'model')) {
-    renderUnitField(parent, record, shape, ctx, 'model');
-  }
-
-  appendDivider(parent);
-  appendSectionTitle(parent, 'Stats');
   if (ownKey(record, 'hpRange') && Array.isArray(record.hpRange)) {
     const lo = Number(record.hpRange[0]);
     const hi = Number(record.hpRange[1]);
@@ -1469,17 +1698,19 @@ function renderUnitQuickInspector(parent, record, shape, ctx) {
     if (!(Number(record.maxHp) > 0)) record.maxHp = 100;
     renderUnitField(parent, record, shape, ctx, 'maxHp', { fullWidth: true, minVal: 1 });
   }
+  const hasArmorQuick = ownKey(record, 'armorType');
+  if (hasArmorQuick) {
+    renderUnitField(parent, record, shape, ctx, 'armorType', { fullWidth: true });
+  }
+
+  appendDivider(parent);
+  appendSectionTitle(parent, 'Stats');
   const hasSpeed = ownKey(record, 'speed');
   if (hasSpeed && !(Number(record.speed) > 0)) {
     record.speed = blocksToWorldSpeed(3.125);
   }
-  const hasArmor = ownKey(record, 'armorType');
-  if (hasSpeed || hasArmor) {
-    const pair = document.createElement('div');
-    pair.className = 'editor-pair';
-    if (hasSpeed) renderUnitField(pair, record, shape, ctx, 'speed', { fullWidth: true });
-    if (hasArmor) renderUnitField(pair, record, shape, ctx, 'armorType', { fullWidth: true });
-    parent.appendChild(pair);
+  if (hasSpeed) {
+    renderUnitField(parent, record, shape, ctx, 'speed', { fullWidth: true });
   }
   if (!ownKey(record, 'priorityScore')) record.priorityScore = 5;
   renderUnitField(parent, record, shape, ctx, 'priorityScore', { fullWidth: true });
@@ -1488,7 +1719,7 @@ function renderUnitQuickInspector(parent, record, shape, ctx) {
     appendDivider(parent);
     appendSectionTitle(parent, 'Loadout (quick)');
     if (ownKey(record, 'currentSlot')) {
-      renderUnitField(parent, record, shape, ctx, 'currentSlot', { fullWidth: true });
+      renderUnitField(parent, record, shape, ctx, 'currentSlot', { slot: true });
     }
     if (ownKey(record, 'startingLoadout') && Array.isArray(record.startingLoadout)) {
       const summary = document.createElement('p');
@@ -1628,17 +1859,120 @@ export function openCustomUnitAssetsModal(record, ctx) {
   openUnitFullSettingsOverlay(record, ctx);
 }
 
+function appendCollapsible(parent, title, buildFn, openByDefault) {
+  const details = document.createElement('details');
+  details.className = 'editor-collapse is-full-row';
+  if (openByDefault) details.open = true;
+  const summary = document.createElement('summary');
+  summary.textContent = title;
+  details.appendChild(summary);
+  const body = document.createElement('div');
+  body.className = 'editor-collapse-body';
+  details.appendChild(body);
+  buildFn(body);
+  parent.appendChild(details);
+  return details;
+}
+
+function resolveUnitDamageTypes(ctx) {
+  if (Array.isArray(ctx && ctx.damageTypes) && ctx.damageTypes.length) {
+    return ctx.damageTypes.slice();
+  }
+  const doc = ctx && typeof ctx.getDoc === 'function' ? ctx.getDoc() : null;
+  const rulesTypes =
+    doc && doc.rules && Array.isArray(doc.rules.damageTypes) ? doc.rules.damageTypes : null;
+  if (rulesTypes && rulesTypes.length) return rulesTypes.slice();
+  const matrix = doc && doc.damageMatrix && doc.damageMatrix.matrix;
+  if (matrix && typeof matrix === 'object' && !Array.isArray(matrix)) {
+    const keys = Object.keys(matrix);
+    if (keys.length) return keys;
+  }
+  return [];
+}
+
+function renderResistFields(parent, record, ctx) {
+  if (!record.resistPercent || typeof record.resistPercent !== 'object') {
+    record.resistPercent = {};
+  }
+  const damageTypes = resolveUnitDamageTypes(ctx);
+  const col = document.createElement('div');
+  col.className = 'editor-resist-column is-full-row';
+  if (!damageTypes.length) {
+    const empty = document.createElement('p');
+    empty.className = 'editor-note';
+    empty.textContent = 'No damage types defined yet — add them under Rules.';
+    col.appendChild(empty);
+    parent.appendChild(col);
+    return;
+  }
+  for (let i = 0; i < damageTypes.length; i++) {
+    const typeName = damageTypes[i];
+    if (record.resistPercent[typeName] == null) record.resistPercent[typeName] = 0;
+    const cell = document.createElement('label');
+    cell.className = 'editor-resist-cell is-short';
+    cell.textContent = typeName + ' %';
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.min = '0';
+    input.max = '100';
+    input.step = '1';
+    input.value = String(
+      Math.max(0, Math.min(100, Number(record.resistPercent[typeName]) || 0))
+    );
+    input.addEventListener('change', () => {
+      let n = Number(input.value);
+      if (!isFinite(n)) n = 0;
+      n = Math.max(0, Math.min(100, n));
+      input.value = String(n);
+      record.resistPercent[typeName] = n;
+      if (ctx && ctx.touch) ctx.touch(false);
+    });
+    cell.appendChild(input);
+    col.appendChild(cell);
+  }
+  parent.appendChild(col);
+  const resistNote = document.createElement('p');
+  resistNote.className = 'editor-note';
+  resistNote.textContent =
+    'ลดดาเมจเพิ่มเติมจากค่าที่ผ่าน Damage × Armor Matrix แล้ว';
+  parent.appendChild(resistNote);
+}
+
 function renderUnitSections(parent, record, shape, ctx) {
   migrateUnitRecord(record);
   ensureUnitAiFields(record);
-
-  // 1. Identity
-  appendSectionTitle(parent, 'Identity');
-  if (ownKey(record, 'id') || hasRecordKey(record, shape, 'id')) {
-    renderUnitField(parent, record, shape, ctx, 'id');
+  if (!Array.isArray(record.drops)) record.drops = Array.isArray(record.loot) ? record.loot.slice() : [];
+  if (!ownKey(record, 'priorityScore')) {
+    record.priorityScore = UNIT_SCHEMA_DEFAULTS.priorityScore;
   }
-  if (ownKey(record, 'model')) {
-    renderUnitField(parent, record, shape, ctx, 'model');
+  if (!ownKey(record, 'priorityEnum')) {
+    record.priorityEnum = UNIT_SCHEMA_DEFAULTS.priorityEnum;
+  }
+  if (!ownKey(record, 'skills') && !(ownKey(record, 'activeSkills'))) record.skills = [];
+
+  // 1. General — shared identity / visual / targetable core (always show core fields)
+  appendSectionTitle(parent, 'General');
+  {
+    const grid = document.createElement('div');
+    grid.className = 'editor-general-grid editor-engage-general';
+    renderUnitField(grid, record, shape, ctx, 'id', { identity: true });
+    renderUnitField(grid, record, shape, ctx, 'label');
+    renderUnitField(grid, record, shape, ctx, 'model', { identity: true });
+    renderUnitField(grid, record, shape, ctx, 'iconId');
+    renderUnitField(grid, record, shape, ctx, 'color');
+    if (Array.isArray(record.hpRange)) {
+      const lo = Number(record.hpRange[0]);
+      const hi = Number(record.hpRange[1]);
+      if (!(lo > 0) && !(hi > 0)) record.hpRange = [100, 100];
+      renderUnitField(grid, record, shape, ctx, 'hpRange');
+    } else {
+      if (!(Number(record.maxHp) > 0)) record.maxHp = 100;
+      renderUnitField(grid, record, shape, ctx, 'maxHp', { minVal: 1 });
+    }
+    renderUnitField(grid, record, shape, ctx, 'armorType');
+    renderUnitField(grid, record, shape, ctx, 'priorityEnum');
+    renderUnitField(grid, record, shape, ctx, 'priorityScore');
+    parent.appendChild(grid);
   }
   if (record.model === UNIT_MODEL_CUSTOM) {
     renderCustomUnitPartsSection(parent, record, ctx, () => {
@@ -1654,125 +1988,77 @@ function renderUnitSections(parent, record, shape, ctx) {
     });
   }
 
-  // 2. Core Stats
-  appendDivider(parent);
-  appendSectionTitle(parent, 'Core Stats');
-  if (ownKey(record, 'hpRange') && Array.isArray(record.hpRange)) {
-    const lo = Number(record.hpRange[0]);
-    const hi = Number(record.hpRange[1]);
-    if (!(lo > 0) && !(hi > 0)) {
-      record.hpRange = [100, 100];
-    }
-    renderUnitField(parent, record, shape, ctx, 'hpRange');
-  } else if (ownKey(record, 'maxHp')) {
-    if (!(Number(record.maxHp) > 0)) record.maxHp = 100;
-    renderUnitField(parent, record, shape, ctx, 'maxHp', { fullWidth: true, minVal: 1 });
-  }
-  const hasSpeed = ownKey(record, 'speed');
-  if (hasSpeed && !(Number(record.speed) > 0)) {
-    record.speed = blocksToWorldSpeed(3.125);
-  }
-  const hasArmor = ownKey(record, 'armorType');
-  if (hasSpeed || hasArmor) {
-    const pair = document.createElement('div');
-    pair.className = 'editor-pair';
-    if (hasSpeed) renderUnitField(pair, record, shape, ctx, 'speed', { fullWidth: true });
-    if (hasArmor) renderUnitField(pair, record, shape, ctx, 'armorType', { fullWidth: true });
-    parent.appendChild(pair);
-  }
-  if (!ownKey(record, 'priorityScore')) {
-    record.priorityScore = 5;
-  }
-  renderUnitField(parent, record, shape, ctx, 'priorityScore', { fullWidth: true });
-
-  // 3. Combat & Starter Loadout
-  if (ownKey(record, 'startingLoadout') || ownKey(record, 'currentSlot')) {
-    appendDivider(parent);
-    appendSectionTitle(parent, 'Combat & Starter Loadout');
-    if (ownKey(record, 'startingLoadout')) {
-      renderUnitField(parent, record, shape, ctx, 'startingLoadout', { hideTitle: true });
-    }
-    if (ownKey(record, 'currentSlot')) {
-      renderUnitField(parent, record, shape, ctx, 'currentSlot', { fullWidth: true });
-    }
-  }
-
-  // 4. Combat & Perception
-  appendDivider(parent);
-  appendSectionTitle(parent, 'Combat & Perception');
-  const detectInput = document.createElement('input');
-  detectInput.type = 'number';
-  detectInput.min = '0.25';
-  detectInput.max = '64';
-  detectInput.step = '0.25';
-  detectInput.value = String(Number(sensePathToBlocks(record.senseRadiusPath).toFixed(2)));
-  detectInput.title = '1 block = ' + (BLOCK_SIZE || 64) + 'px';
-  detectInput.addEventListener('change', () => {
-    let b = Number(detectInput.value);
-    if (!isFinite(b) || b <= 0) b = 4;
-    record.senseRadiusPath = blocksToSensePath(b);
-    detectInput.value = String(Number(sensePathToBlocks(record.senseRadiusPath).toFixed(2)));
-    if (ctx && ctx.touch) ctx.touch(false);
-  });
-  parent.appendChild(field('Detect Rad (blocks)', detectInput, 'is-short', helpCtxOf(ctx, () => detectInput.value)));
-
-  // 5. Defense (Resist %) — inline in Extended modal (same modal host; no nested wipe).
+  // 2. Defense (Resist %)
   appendDivider(parent);
   appendSectionTitle(parent, 'Defense (Resist %)');
-  if (!record.resistPercent || typeof record.resistPercent !== 'object') {
-    record.resistPercent = { DEFAULT: 0, BULLET: 0, EXPLOSION: 0, LAZER: 0 };
-  }
-  if (ctx && ctx.unitExtendedHost) {
-    const damageTypes =
-      Array.isArray(ctx.damageTypes) && ctx.damageTypes.length
-        ? ctx.damageTypes
-        : ['DEFAULT', 'BULLET', 'EXPLOSION', 'LAZER'];
-    const col = document.createElement('div');
-    col.className = 'editor-resist-column';
-    for (let i = 0; i < damageTypes.length; i++) {
-      const typeName = damageTypes[i];
-      if (record.resistPercent[typeName] == null) record.resistPercent[typeName] = 0;
-      const cell = document.createElement('label');
-      cell.className = 'editor-resist-cell';
-      cell.textContent = typeName + ' %';
-      const input = document.createElement('input');
-      input.type = 'number';
-      input.step = 'any';
-      input.value = String(record.resistPercent[typeName] || 0);
-      input.addEventListener('change', () => {
-        record.resistPercent[typeName] = Number(input.value) || 0;
-        if (ctx && ctx.touch) ctx.touch(false);
-      });
-      cell.appendChild(input);
-      col.appendChild(cell);
-    }
-    parent.appendChild(col);
-  } else {
-    const resistBtn = document.createElement('button');
-    resistBtn.type = 'button';
-    resistBtn.className = 'editor-btn-dark';
-    resistBtn.textContent = 'Edit Resist %';
-    resistBtn.title = 'Extra damage reduction after Damage × Armor Matrix';
-    resistBtn.addEventListener('click', () => openUnitResistModal(record, ctx));
-    parent.appendChild(resistBtn);
-  }
-  const resistNote = document.createElement('p');
-  resistNote.className = 'editor-note';
-  resistNote.textContent =
-    'ลดดาเมจเพิ่มเติมจากค่าที่ผ่าน Damage × Armor Matrix แล้ว';
-  parent.appendChild(resistNote);
+  renderResistFields(parent, record, ctx);
 
-  // 6. Skills & AI Behavior
+  // 3. Combat, AI & Mobility — Detect + speed + loadout + AI in one section
+  appendDivider(parent);
+  appendSectionTitle(parent, 'Combat, AI & Mobility');
+  {
+    const combat = document.createElement('div');
+    combat.className = 'editor-engage-combat editor-general-grid';
+    const detectInput = document.createElement('input');
+    detectInput.type = 'number';
+    detectInput.min = '0.25';
+    detectInput.max = '64';
+    detectInput.step = '0.25';
+    detectInput.value = String(Number(sensePathToBlocks(record.senseRadiusPath).toFixed(2)));
+    detectInput.title = '1 block = ' + (BLOCK_SIZE || 64) + 'px';
+    detectInput.addEventListener('change', () => {
+      let b = Number(detectInput.value);
+      if (!isFinite(b) || b <= 0) b = 4;
+      record.senseRadiusPath = blocksToSensePath(b);
+      detectInput.value = String(Number(sensePathToBlocks(record.senseRadiusPath).toFixed(2)));
+      if (ctx && ctx.touch) ctx.touch(false);
+    });
+    combat.appendChild(
+      field('Detect Rad (blocks)', detectInput, 'is-short', helpCtxOf(ctx, () => detectInput.value))
+    );
+    const hasSpeed = ownKey(record, 'speed');
+    if (hasSpeed && !(Number(record.speed) > 0)) {
+      record.speed = blocksToWorldSpeed(3.125);
+    }
+    if (hasSpeed) {
+      renderUnitField(combat, record, shape, ctx, 'speed', { fullWidth: true });
+    }
+    parent.appendChild(combat);
+  }
+  if (ownKey(record, 'startingLoadout') || ownKey(record, 'currentSlot')) {
+    const loadoutHost = document.createElement('div');
+    loadoutHost.className = 'editor-engage-loadout is-full-row';
+    if (ownKey(record, 'startingLoadout')) {
+      renderUnitField(loadoutHost, record, shape, ctx, 'startingLoadout', { hideTitle: true });
+    }
+    if (ownKey(record, 'currentSlot')) {
+      renderUnitField(loadoutHost, record, shape, ctx, 'currentSlot', { slot: true });
+    }
+    parent.appendChild(loadoutHost);
+  }
+  {
+    const aiHost = document.createElement('div');
+    aiHost.className = 'editor-ai-inline is-full-row';
+    ensureAiBehaviorData(record);
+    renderAiBehaviorBody(aiHost, record, shape, ctx);
+    parent.appendChild(aiHost);
+  }
+
+  // 4. Skills
   appendDivider(parent);
   appendSectionTitle(parent, 'Skills');
-  if (ownKey(record, 'activeSkills') && !ownKey(record, 'skills')) {
-    renderUnitField(parent, record, shape, ctx, 'activeSkills');
-  } else {
-    if (!ownKey(record, 'skills')) record.skills = [];
-    renderUnitField(parent, record, shape, ctx, 'skills');
+  {
+    const skillsHost = document.createElement('div');
+    skillsHost.className = 'editor-engage-skills is-full-row';
+    if (ownKey(record, 'activeSkills') && !ownKey(record, 'skills')) {
+      renderUnitField(skillsHost, record, shape, ctx, 'activeSkills', { hideTitle: true });
+    } else {
+      if (!ownKey(record, 'skills')) record.skills = [];
+      renderUnitField(skillsHost, record, shape, ctx, 'skills', { hideTitle: true });
+    }
+    parent.appendChild(skillsHost);
   }
-  appendDivider(parent);
-  renderAiBehaviorPanel(parent, record, shape, ctx);
+  // 5. Drops & Economy — rendered by panels.js after the form
 }
 
 function openUnitResistModal(record, ctx) {
@@ -1791,26 +2077,37 @@ function openUnitResistModal(record, ctx) {
     'ลดดาเมจเพิ่มเติมจากค่าที่ผ่าน Damage × Armor Matrix แล้ว (Final = Base × Matrix × (1 − Resist%/100)).';
   body.appendChild(note);
   if (!record.resistPercent || typeof record.resistPercent !== 'object') {
-    record.resistPercent = { DEFAULT: 0, BULLET: 0, EXPLOSION: 0, LAZER: 0 };
+    record.resistPercent = {};
   }
-  const damageTypes =
-    Array.isArray(ctx.damageTypes) && ctx.damageTypes.length
-      ? ctx.damageTypes
-      : ['DEFAULT', 'BULLET', 'EXPLOSION', 'LAZER'];
+  const damageTypes = resolveUnitDamageTypes(ctx);
   const col = document.createElement('div');
   col.className = 'editor-resist-column';
+  if (!damageTypes.length) {
+    const empty = document.createElement('p');
+    empty.className = 'editor-note';
+    empty.textContent = 'No damage types defined yet — add them under Rules.';
+    col.appendChild(empty);
+  }
   for (let i = 0; i < damageTypes.length; i++) {
     const typeName = damageTypes[i];
     if (record.resistPercent[typeName] == null) record.resistPercent[typeName] = 0;
     const cell = document.createElement('label');
-    cell.className = 'editor-resist-cell';
+    cell.className = 'editor-resist-cell is-short';
     cell.textContent = typeName + ' %';
     const input = document.createElement('input');
     input.type = 'number';
-    input.step = 'any';
-    input.value = String(record.resistPercent[typeName] || 0);
+    input.min = '0';
+    input.max = '100';
+    input.step = '1';
+    input.value = String(
+      Math.max(0, Math.min(100, Number(record.resistPercent[typeName]) || 0))
+    );
     input.addEventListener('change', () => {
-      record.resistPercent[typeName] = Number(input.value) || 0;
+      let n = Number(input.value);
+      if (!isFinite(n)) n = 0;
+      n = Math.max(0, Math.min(100, n));
+      input.value = String(n);
+      record.resistPercent[typeName] = n;
       if (ctx && ctx.touch) ctx.touch(false);
     });
     cell.appendChild(input);
@@ -1868,6 +2165,8 @@ function renderObject(parent, record, shape, ctx, isRoot, objOpts) {
     } else {
       line = null;
     }
+    const keyOpts =
+      (ctx && ctx.fieldOpts && ctx.fieldOpts[key]) || objOpts || null;
     renderValue(host, key, value, sample, (next) => {
       record[key] = next;
       if (ctx.afterField) ctx.afterField(key, next);
@@ -1889,7 +2188,7 @@ function renderObject(parent, record, shape, ctx, isRoot, objOpts) {
         key === 'weaponId';
       // iconId: Trail + Settings preview via trailPreview (no structural remount).
       ctx.touch(refreshArt);
-    }, ctx, record, isRoot && key === 'id', objOpts);
+    }, ctx, record, isRoot && key === 'id', keyOpts);
   }
 }
 
@@ -1928,6 +2227,8 @@ function renderChoiceControl(parent, key, value, setValue, ctx) {
 
 function renderValue(parent, key, value, sample, setValue, ctx, holder, isRootId, opts) {
   const fullWidth = !!(opts && opts.fullWidth);
+  const identityClass = opts && opts.identity ? 'is-short is-identity' : '';
+  const slotClass = opts && opts.slot ? 'is-short is-slot' : '';
   const hideTitle = !!(opts && opts.hideTitle);
   if (key === 'hpRange') {
     renderHpRange(parent, holder, ctx);
@@ -1964,7 +2265,7 @@ function renderValue(parent, key, value, sample, setValue, ctx, holder, isRootId
     if (holder) holder[key] = value;
   }
   if (typeof value === 'number') {
-    const numberClass = fullWidth ? '' : 'is-short';
+    const numberClass = slotClass || (fullWidth ? '' : 'is-short');
     if (key === 'currentSlot') {
       const select = document.createElement('select');
       for (let n = 1; n <= 6; n++) {
@@ -1976,7 +2277,9 @@ function renderValue(parent, key, value, sample, setValue, ctx, holder, isRootId
       const shown = Math.min(6, Math.max(1, (value | 0) + 1));
       select.value = String(shown);
       select.addEventListener('change', () => setValue((select.value | 0) - 1));
-      parent.appendChild(field(key, select, numberClass, helpCtxOf(ctx, () => select.value)));
+      parent.appendChild(
+        field(key, select, slotClass || numberClass || 'is-short is-slot', helpCtxOf(ctx, () => select.value))
+      );
       return;
     }
     if (key === 'speed' || key === 'bulletSpeedPxSec') {
@@ -2068,6 +2371,26 @@ function renderValue(parent, key, value, sample, setValue, ctx, holder, isRootId
       parent.appendChild(field(key, input, numberClass, helpCtxOf(ctx, () => input.value)));
       return;
     }
+    if (key === 'mobilityHpRatio' || key === 'mobilityRepairChance' || key === 'chance') {
+      const input = document.createElement('input');
+      input.type = 'number';
+      input.min = '0';
+      input.max = '1';
+      input.step = '0.01';
+      let shown = Number(value);
+      if (!isFinite(shown)) shown = key === 'chance' ? 1 : 0;
+      shown = Math.max(0, Math.min(1, shown));
+      input.value = String(shown);
+      input.addEventListener('change', () => {
+        let next = Number(input.value);
+        if (!isFinite(next)) next = 0;
+        next = Math.max(0, Math.min(1, next));
+        input.value = String(next);
+        setValue(next);
+      });
+      parent.appendChild(field(key, input, numberClass, helpCtxOf(ctx, () => input.value)));
+      return;
+    }
     if (key === 'maxStack' && ctx.lockMaxStack) {
       if (holder && holder.maxStack !== 1) holder.maxStack = 1;
       const input = document.createElement('input');
@@ -2105,16 +2428,18 @@ function renderValue(parent, key, value, sample, setValue, ctx, holder, isRootId
     return;
   }
   if (typeof value === 'string') {
-    if (key === 'color') {
+    if (key === 'color' || key === 'bulletColor') {
       const input = document.createElement('input');
       input.type = 'color';
-      input.value = cssColor(value);
+      input.value = cssColor(value || (key === 'bulletColor' ? '#ffe08a' : '#c8c0b0'));
       input.addEventListener('input', () => {
         setValue(input.value);
-        const swatch = document.querySelector('#editor-panel .editor-preview-swatch');
-        if (swatch) swatch.style.background = input.value;
+        if (key === 'color') {
+          const swatch = document.querySelector('#editor-panel .editor-preview-swatch');
+          if (swatch) swatch.style.background = input.value;
+        }
       });
-      parent.appendChild(field(key, input, '', helpCtxOf(ctx, () => input.value)));
+      parent.appendChild(field(key, input, 'is-short', helpCtxOf(ctx, () => input.value)));
       return;
     }
     if (key === 'model') {
@@ -2136,7 +2461,14 @@ function renderValue(parent, key, value, sample, setValue, ctx, holder, isRootId
           if (ctx.trailRelease) ctx.trailRelease();
         },
       });
-      parent.appendChild(field(key, picker, '', helpCtxOf(ctx, () => shownUnitModel(holder))));
+      parent.appendChild(
+        field(
+          key,
+          picker,
+          identityClass || 'is-short is-identity',
+          helpCtxOf(ctx, () => shownUnitModel(holder))
+        )
+      );
       return;
     }
     if (isRootId || TEXT_KEYS[key]) {
@@ -2148,7 +2480,10 @@ function renderValue(parent, key, value, sample, setValue, ctx, holder, isRootId
         if (isRootId) ctx.rename(next);
         else setValue(next);
       });
-      parent.appendChild(field(key, input, '', helpCtxOf(ctx, () => input.value)));
+      const textClass =
+        identityClass ||
+        (key === 'id' || key === 'label' ? 'is-short is-identity' : '');
+      parent.appendChild(field(key, input, textClass, helpCtxOf(ctx, () => input.value)));
       return;
     }
     const options = ctx.choices(key, value);
@@ -2160,6 +2495,14 @@ function renderValue(parent, key, value, sample, setValue, ctx, holder, isRootId
       modelId: true,
     };
     if (artTrailKeys[key] && ctx.choices) {
+      if (opts && opts.locked) {
+        const tag = document.createElement('span');
+        tag.className = 'editor-art-locked-tag';
+        tag.textContent = value || '(none)';
+        tag.title = 'Locked after Apply';
+        parent.appendChild(field(key, tag, '', helpCtxOf(ctx, () => value || '')));
+        return;
+      }
       const ids = (options || []).filter(Boolean);
       const picker = buildCatalogListPicker({
         ids,
@@ -2235,7 +2578,17 @@ function renderValue(parent, key, value, sample, setValue, ctx, holder, isRootId
       },
     });
     const block = document.createElement('div');
-    block.className = 'editor-fields';
+    block.className = 'editor-fields is-full-row';
+    if (
+      key === 'startingLoadout' ||
+      key === 'generatorList' ||
+      key === 'allowedGoals' ||
+      key === 'weaponMounts' ||
+      key === 'skills' ||
+      key === 'activeSkills'
+    ) {
+      block.classList.add('editor-fields-span');
+    }
     if (!hideTitle) {
       const title = document.createElement('p');
       title.className = 'editor-note';
@@ -2246,8 +2599,20 @@ function renderValue(parent, key, value, sample, setValue, ctx, holder, isRootId
     const itemList = key === 'startingLoadout' || key === 'generatorList' || isItemRow(itemSample) || (list[0] && isItemRow(list[0]));
     const kind = itemList ? 'item' : list.length ? typeof list[0] : itemSample == null ? 'string' : typeof itemSample;
     const skillList = key === 'skills' || key === 'activeSkills';
+    const useListGrid =
+      key === 'startingLoadout' ||
+      key === 'skills' ||
+      key === 'activeSkills' ||
+      key === 'generatorList' ||
+      key === 'allowedGoals' ||
+      key === 'targetPriorityList' ||
+      key === 'weaponMounts';
+    const listGrid = document.createElement('div');
+    listGrid.className = 'editor-list-grid';
+    if (key === 'startingLoadout') listGrid.classList.add('editor-loadout-grid');
+    const rowsHost = useListGrid ? listGrid : block;
     if (kind === 'string') {
-      if (skillList && list.length) {
+      if (skillList && list.length && !useListGrid) {
         lineHead(block, [
           { text: 'Skill', kind: 'is-grow' },
           { text: '', kind: 'is-danger-slot' },
@@ -2274,7 +2639,7 @@ function renderValue(parent, key, value, sample, setValue, ctx, holder, isRootId
           childCtx.touch(true);
         });
         line.appendChild(remove);
-        block.appendChild(line);
+        rowsHost.appendChild(line);
       }
     } else if (kind === 'number') {
       for (let i = 0; i < list.length; i++) {
@@ -2285,16 +2650,16 @@ function renderValue(parent, key, value, sample, setValue, ctx, holder, isRootId
           list[i] = Number(input.value) || 0;
           childCtx.touch(false);
         });
-        block.appendChild(input);
+        rowsHost.appendChild(input);
       }
     } else if (itemList) {
       const headSample =
         key === 'startingLoadout'
           ? Object.assign({}, list[0] || { itemId: '', count: 1 }, { active: false })
           : list[0];
-      if (headSample) lineHead(block, itemHead(headSample), true);
+      if (headSample && !useListGrid) lineHead(block, itemHead(headSample), true);
       for (let i = 0; i < list.length; i++) {
-        renderItemLine(block, list[i], childCtx, () => {
+        renderItemLine(rowsHost, list[i], childCtx, () => {
           list.splice(i, 1);
           childCtx.touch(true);
         });
@@ -2313,15 +2678,39 @@ function renderValue(parent, key, value, sample, setValue, ctx, holder, isRootId
           childCtx.touch(true);
         });
         card.appendChild(remove);
-        block.appendChild(card);
+        rowsHost.appendChild(card);
       }
     }
+    if (useListGrid) block.appendChild(listGrid);
     if (skillList && list.length >= 3) {
       parent.appendChild(block);
       return;
     }
+    const loadoutCap = (() => {
+      if (key !== 'startingLoadout') return Infinity;
+      const unit = holder;
+      const doc = ctx && ctx.getDoc ? ctx.getDoc() : null;
+      let bonus = 0;
+      if (doc && unit && Array.isArray(unit.startingLoadout)) {
+        for (let li = 0; li < unit.startingLoadout.length; li++) {
+          const row = unit.startingLoadout[li];
+          if (!row || !row.itemId || !doc.items) continue;
+          const it = doc.items[row.itemId];
+          if (!it) continue;
+          const isPack =
+            it.itemKind === 'Backpack' ||
+            it.kind === 'BACKPACK' ||
+            /^Backpack/i.test(String(it.id || ''));
+          if (isPack) {
+            bonus = Math.max(bonus, Number(it.backpackBonusSlots) || Number(it.bonusSlots) || 3);
+          }
+        }
+      }
+      return 6 + bonus;
+    })();
     const add = document.createElement('button');
     add.type = 'button';
+    add.className = 'editor-list-add';
     const addMap = {
       startingLoadout: 'Add Item',
       skills: 'Add Skill',
@@ -2330,10 +2719,14 @@ function renderValue(parent, key, value, sample, setValue, ctx, holder, isRootId
       targetPriorityList: 'Add Priority',
       generatorList: 'Add Output',
     };
-    add.textContent = addMap[key] || ('Add ' + toReadableLabel(key));
+    add.textContent =
+      key === 'startingLoadout'
+        ? 'Add Item (' + list.length + '/' + loadoutCap + ')'
+        : addMap[key] || ('Add ' + toReadableLabel(key));
     add.addEventListener('click', () => {
       if (skillList && list.length >= 3) return;
       if (key === 'generatorList' && list.length >= GEN_OUTPUT_CAP) return;
+      if (key === 'startingLoadout' && list.length >= loadoutCap) return;
       if (kind === 'string') {
         const options = childCtx.choices(key, '');
         list.push(options[0] || '');
@@ -2349,6 +2742,13 @@ function renderValue(parent, key, value, sample, setValue, ctx, holder, isRootId
     if (key === 'generatorList') {
       add.disabled = list.length >= GEN_OUTPUT_CAP;
       add.title = 'Max ' + GEN_OUTPUT_CAP + ' generator outputs';
+    }
+    if (key === 'startingLoadout') {
+      add.disabled = list.length >= loadoutCap;
+      add.title =
+        loadoutCap <= 6
+          ? 'Max 6 slots without Backpack'
+          : 'Max ' + loadoutCap + ' slots (6 + backpack bonus)';
     }
     block.appendChild(add);
     parent.appendChild(block);
@@ -2368,14 +2768,49 @@ function renderValue(parent, key, value, sample, setValue, ctx, holder, isRootId
       renderItemLine(parent, target, childCtx, null);
       return;
     }
+    // Footprint: pack Size W / Size H into the parent flex-wrap flow (no full-row Size heading).
+    if (key === 'footprint') {
+      if (target.w == null || !isFinite(Number(target.w))) target.w = 1;
+      if (target.h == null || !isFinite(Number(target.h))) target.h = 1;
+      target.w = Math.max(1, Number(target.w) || 1);
+      target.h = Math.max(1, Number(target.h) || 1);
+      renderValue(
+        parent,
+        'w',
+        target.w,
+        1,
+        (next) => {
+          target.w = Math.max(1, Number(next) || 1);
+          childCtx.touch(true);
+        },
+        childCtx,
+        target,
+        false,
+        { minVal: 1 }
+      );
+      renderValue(
+        parent,
+        'h',
+        target.h,
+        1,
+        (next) => {
+          target.h = Math.max(1, Number(next) || 1);
+          childCtx.touch(true);
+        },
+        childCtx,
+        target,
+        false,
+        { minVal: 1 }
+      );
+      return;
+    }
     const block = document.createElement('div');
-    block.className = 'editor-fields';
+    block.className = 'editor-fields is-full-row';
     const title = document.createElement('p');
     title.className = 'editor-note';
     title.textContent = toReadableLabel(key);
     block.appendChild(title);
-    const nextOpts = key === 'footprint' ? { minVal: 1 } : undefined;
-    renderObject(block, target, sample && typeof sample === 'object' ? sample : {}, childCtx, false, nextOpts);
+    renderObject(block, target, sample && typeof sample === 'object' ? sample : {}, childCtx, false);
     parent.appendChild(block);
   }
 }

@@ -249,6 +249,8 @@ export function ensureSkillRecord(record) {
   if (record.label == null) record.label = record.id || '';
   if (record.artId == null) record.artId = '';
   if (!record.targetType) record.targetType = 'Enemy';
+  if (!record.activationMode) record.activationMode = 'Active';
+  if (record.defaultEnabled == null) record.defaultEnabled = true;
   if (typeof record.castTimeSec !== 'number') record.castTimeSec = 0.2;
   if (typeof record.cooldownSec !== 'number') record.cooldownSec = 5;
   if (typeof record.castRangeBlocks !== 'number') {
@@ -329,6 +331,7 @@ export function sanitizeMapDocCore(rawDoc) {
   if (!doc.items || typeof doc.items !== 'object') doc.items = {};
   if (!doc.skills || typeof doc.skills !== 'object') doc.skills = {};
   if (!doc.rules || typeof doc.rules !== 'object') doc.rules = {};
+  if (!doc.aiTemplates || typeof doc.aiTemplates !== 'object') doc.aiTemplates = {};
   sanitizeCatalogUnits(doc.units);
   sanitizeCatalogSkills(doc.skills);
   if (!doc.navGraph || typeof doc.navGraph !== 'object') {

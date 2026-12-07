@@ -17,15 +17,20 @@ import {
   shieldPersistsWhenBroken,
 } from '../combat/shield.js';
 
+/** Hard cap without backpack — mirrors config.getInventoryCapacity(null). */
+export const INVENTORY_BASE_CAP = 6;
+
 /**
  * Real hotbar / inventory slots (not color stubs).
  * Weapon slots carry ammoInMag / mags / reloadTimer.
+ * Default = INVENTORY_BASE_CAP (6) unless a backpack is equipped.
  */
 export function createEmptyInventory(
-  slotCount = GAME_PACK.hotbarBaseSlots || GAME_PACK.hotbarSlots
+  slotCount = GAME_PACK.hotbarBaseSlots || GAME_PACK.hotbarSlots || INVENTORY_BASE_CAP
 ) {
-  const slots = new Array(slotCount);
-  for (let i = 0; i < slotCount; i++) {
+  const cap = Math.max(1, Math.min(slotCount, INVENTORY_BASE_CAP));
+  const slots = new Array(cap);
+  for (let i = 0; i < cap; i++) {
     slots[i] = emptySlot();
   }
   return slots;
@@ -539,6 +544,7 @@ export function getWeaponFromSlot(slot) {
 
 /** Add stacked item; returns leftover count.
  * Fill order: slot 0→end stack same itemId (if not full), then first empty slots.
+ * Respects the effective inventory length (base cap + backpack bonus).
  */
 export function addItemToInventory(inventory, itemId, count) {
   const def = getItemDef(itemId);
@@ -564,6 +570,15 @@ export function addItemToInventory(inventory, itemId, count) {
     left -= take;
   }
   return left;
+}
+
+/**
+ * Phase 3 — Effective capacity for the current match (base + backpack bonus).
+ * Call when validating adds or displaying slot count.
+ */
+export function effectiveCapacity(match) {
+  const bpId = match && match.equippedBackpackId;
+  return getInventoryCapacity(bpId);
 }
 
 export function swapInventorySlots(inventory, a, b) {

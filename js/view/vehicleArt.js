@@ -148,8 +148,26 @@ function sizeViewBox(root) {
   return box;
 }
 
+/**
+ * Pivot local relative to SizeView origin (TL translate) — same contract as
+ * editor unitArt.pivotLocalOffset after normalizeCloneToSizeViewOrigin.
+ */
+function sizeViewNormalizedLocal(clone, el) {
+  const sv = findFirstByBase(clone, 'SizeView');
+  const svOff = sv ? localOffset(sv) : { x: 0, y: 0 };
+  const own = pivotMarkerLocal(el);
+  return { x: own.x - svOff.x, y: own.y - svOff.y };
+}
+
 function collectAnchors(clone) {
-  const seat = findAllByBase(clone, 'Pivot_Unit').map(localOffset);
+  // Driver seat: Pivot_UnitDrive first; Pivot_Unit only if UnitDrive missing.
+  let seatEls = findAllByBase(clone, 'Pivot_UnitDrive');
+  if (!seatEls.length) seatEls = findAllByBase(clone, 'Pivot_Unit');
+  // Absolute locals (gameplay vehicleAnchorWorld subtracts SizeView center).
+  // pivotMarkerLocal includes nested Layer_1 — same as turret pivots.
+  const seat = seatEls.map(pivotMarkerLocal);
+  // SizeView-TL-normalized (editor composeVehicleLayerNodes / unitArt space).
+  const seatsSizeView = seatEls.map((el) => sizeViewNormalizedLocal(clone, el));
   const doors = findAllByBase(clone, 'Bg_Door').map(localOffset);
   const areas = [];
   for (let n = 1; n <= 8; n++) {
@@ -181,6 +199,8 @@ function collectAnchors(clone) {
     origin: origin,
     sizeSide: sizeBox ? Math.max(sizeBox.w, sizeBox.h) : 64,
     seats: seat,
+    /** SizeView-TL-normalized seats (editor composeVehicleLayerNodes space). */
+    seatsSizeView: seatsSizeView,
     doors: doors,
     areas: areas,
     /** All Pivot_turrent locals — one shared weaponId applies to every entry. */
@@ -346,8 +366,9 @@ export function pickInteractiveArea(areas, facingRad, keyInt) {
 /**
  * Draw vehicle hull centered at world (x,y).
  * facingRad = math aim (0=+X); art faces +Y — same offset as units/guns.
+ * Optional `color` applies a multiply tint over the hull (skips defaults).
  */
-export function drawVehicleArt(ctx, state, x, y, facingRad, zoom) {
+export function drawVehicleArt(ctx, state, x, y, facingRad, zoom, color) {
   const art = _stateArt.get(state);
   if (!art || !art.img) return false;
   const img = art.img;
@@ -370,14 +391,27 @@ export function drawVehicleArt(ctx, state, x, y, facingRad, zoom) {
       ? art.origin.y
       : layout.y + layout.h * 0.5;
   const scale = 1;
+  const dx = (layout.x - ox) * scale;
+  const dy = (layout.y - oy) * scale;
+  const dw = layout.w * scale;
+  const dh = layout.h * scale;
   ctx.imageSmoothingEnabled = false;
-  ctx.drawImage(
-    img,
-    (layout.x - ox) * scale,
-    (layout.y - oy) * scale,
-    layout.w * scale,
-    layout.h * scale
-  );
+  ctx.drawImage(img, dx, dy, dw, dh);
+  const tint = color && String(color).trim();
+  const tintKey = tint ? tint.toLowerCase() : '';
+  if (
+    tint &&
+    tintKey !== '#c8c0b0' &&
+    tintKey !== '#8a8a8a' &&
+    tintKey !== '#6b9fbf' &&
+    tintKey !== '#fff' &&
+    tintKey !== '#ffffff'
+  ) {
+    ctx.globalCompositeOperation = 'multiply';
+    ctx.globalAlpha = 0.55;
+    ctx.fillStyle = tint;
+    ctx.fillRect(dx, dy, dw, dh);
+  }
   ctx.restore();
   return true;
 }

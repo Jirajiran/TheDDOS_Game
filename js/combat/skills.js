@@ -19,9 +19,20 @@ export const SkillPhase = Object.freeze({
   COOLDOWN: 'COOLDOWN',
 });
 
+/** Normalize editor activationMode → Passive | Active | Toggle. */
+export function resolveActivationMode(def) {
+  const raw = def && def.activationMode != null ? String(def.activationMode) : 'Active';
+  const lower = raw.toLowerCase();
+  if (lower === 'passive') return 'Passive';
+  if (lower === 'toggle') return 'Toggle';
+  return 'Active';
+}
+
 /** Runtime skill slot on a unit (one entry per skillId). */
 export function createSkillRuntime(skillId) {
   const def = getSkillDef(skillId);
+  const mode = resolveActivationMode(def);
+  const enabledDefault = !def || def.defaultEnabled !== false;
   return {
     skillId,
     phase: SkillPhase.READY,
@@ -33,6 +44,9 @@ export function createSkillRuntime(skillId) {
     interrupted: false,
     /** Scratch from last successful cast (effect params). */
     effectActive: false,
+    activationMode: mode,
+    enabled: enabledDefault,
+    toggledOn: mode === 'Passive' ? true : false,
   };
 }
 
@@ -67,6 +81,19 @@ export function ensureUnitSkills(unit) {
   for (let i = 0; i < ids.length; i++) {
     const id = ids[i];
     if (!unit.skills[id]) unit.skills[id] = createSkillRuntime(id);
+    const rt = unit.skills[id];
+    const def = getSkillDef(id);
+    rt.activationMode = resolveActivationMode(def);
+    if (rt.enabled == null) rt.enabled = !def || def.defaultEnabled !== false;
+    if (
+      rt.activationMode === 'Passive' &&
+      rt.enabled !== false &&
+      rt.phase === SkillPhase.READY &&
+      !rt._passiveBooted
+    ) {
+      rt._passiveBooted = true;
+      enterActivePhase(unit, rt, def);
+    }
   }
   ensureMeleeSwing(unit);
 }
@@ -88,7 +115,22 @@ export function tryBeginCastSkill(unit, payload = {}) {
     rt = createSkillRuntime(skillId);
     unit.skills[skillId] = rt;
   }
-  if (rt.phase !== SkillPhase.READY) {
+  const mode = rt.activationMode || resolveActivationMode(def);
+  if (rt.enabled === false) {
+    return { ok: false, reason: 'disabled' };
+  }
+  if (mode === 'Passive') {
+    return { ok: false, reason: 'passive' };
+  }
+  if (mode === 'Toggle') {
+    if (rt.toggledOn && rt.phase === SkillPhase.ACTIVE) {
+      clearSkillEffects(unit, rt, def);
+      rt.toggledOn = false;
+      enterCooldownPhase(rt, def);
+      return { ok: true, toggled: false };
+    }
+  }
+  if (rt.phase !== SkillPhase.READY && !(mode === 'Toggle' && !rt.toggledOn)) {
     return { ok: false, reason: 'not_ready' };
   }
 
@@ -106,6 +148,7 @@ export function tryBeginCastSkill(unit, payload = {}) {
   rt.cooldownTimer = 0;
   rt.interrupted = false;
   rt.effectActive = false;
+  if (mode === 'Toggle') rt.toggledOn = true;
   rt.targetPos =
     payload.targetPosVec2 && typeof payload.targetPosVec2.x === 'number'
       ? { x: payload.targetPosVec2.x, y: payload.targetPosVec2.y }
@@ -117,16 +160,25 @@ export function tryBeginCastSkill(unit, payload = {}) {
   if (rt.castTimer <= 0) {
     enterActivePhase(unit, rt, def);
   }
-  return { ok: true };
+  return { ok: true, toggled: mode === 'Toggle' ? true : undefined };
 }
 
 function enterActivePhase(unit, rt, def) {
   rt.phase = SkillPhase.ACTIVE;
   rt.castTimer = 0;
-  rt.activeTimer = def.activeDurationSec || 0;
+  const mode = rt.activationMode || resolveActivationMode(def);
+  // Toggle stays on until cast again; Passive uses long/infinite active.
+  if (mode === 'Toggle') {
+    rt.activeTimer =
+      def.activeDurationSec > 0 ? def.activeDurationSec : Number.POSITIVE_INFINITY;
+  } else if (mode === 'Passive') {
+    rt.activeTimer = Number.POSITIVE_INFINITY;
+  } else {
+    rt.activeTimer = def.activeDurationSec || 0;
+  }
   rt.effectActive = true;
   applySkillOnActivate(unit, rt, def);
-  if (rt.activeTimer <= 0) {
+  if (!(rt.activeTimer > 0)) {
     enterCooldownPhase(rt, def);
   }
 }
@@ -189,6 +241,21 @@ function applySkillOnActivate(unit, rt, def) {
     const amount = effect.amount != null ? effect.amount : 5;
     const max = unit.maxHp > 0 ? unit.maxHp : 1;
     unit.hp = Math.min(max, (unit.hp || 0) + amount);
+  }
+  // Generate / Produce on units: stash pending for placeable hosts / factories.
+  if (effect.type === 'GENERATE_RESOURCE') {
+    unit._pendingGenerate = {
+      itemId: effect.itemId || '',
+      amount: effect.amount != null ? effect.amount : 1,
+      intervalSec: effect.intervalSec != null ? effect.intervalSec : 30,
+    };
+  }
+  if (effect.type === 'PRODUCE_UNIT') {
+    unit._pendingProduce = {
+      unitId: effect.unitId || '',
+      amount: effect.amount != null ? effect.amount : 1,
+      intervalSec: effect.intervalSec != null ? effect.intervalSec : 45,
+    };
   }
 }
 
