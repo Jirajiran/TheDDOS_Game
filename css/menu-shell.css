@@ -195,8 +195,6 @@
 
 .shell-log {
   padding: 10px;
-  max-height: 220px;
-  overflow: auto;
   font-size: 12px;
   line-height: 1.45;
 }
@@ -349,8 +347,8 @@
 }
 
 .shell-table-wrap {
-  overflow: auto;
-  min-height: 240px;
+  overflow: hidden;
+  min-height: 0;
 }
 
 .shell-table {
@@ -474,28 +472,3 @@
   padding: 4px 8px;
 }
 
-@media (max-width: 860px) {
-  .shell-view--menu {
-    grid-template-columns: 1fr;
-    grid-template-rows: auto auto auto auto;
-    overflow: auto;
-  }
-
-  .shell-top-left,
-  .shell-center,
-  .shell-bottom-left,
-  .shell-bottom-right,
-  .shell-skin-drawer {
-    grid-column: 1;
-    grid-row: auto;
-  }
-
-  .shell-skin-drawer {
-    transform: none;
-    max-width: none;
-  }
-
-  .shell-split {
-    grid-template-columns: 1fr;
-  }
-}

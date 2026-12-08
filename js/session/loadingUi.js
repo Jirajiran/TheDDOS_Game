@@ -1,9 +1,11 @@
-/**
- * HTML loading panels (art reference: Loading_main.svg / Loading_GamePlay.svg).
- * No SVG fetch — DOM is already in index.html.
- */
+/** Authored SVG loading artwork with runtime progress and lobby data. */
 
 import { LOADING_SCREEN } from '../config.js';
+import {
+  mountLoadingArtwork,
+  updateGameplayLoadingArtwork,
+  updateMainLoadingArtwork,
+} from '../ui/loadingArtwork.js';
 
 /**
  * @param {{
@@ -32,6 +34,7 @@ export function createLoadingUi(opts) {
   const gpReady = opts.gpReady;
   const mainStatus = opts.mainStatus;
   const gpStatus = opts.gpStatus;
+  let gameplaySvg = null;
 
   const state = {
     ready: true,
@@ -59,17 +62,22 @@ export function createLoadingUi(opts) {
     state.progress = Math.max(0, Math.min(100, Number(pct) || 0));
     if (state.variant === 'gameplay') {
       setFill(gpFill, state.progress);
+      updateArtwork();
     } else {
       setFill(mainFill, state.progress);
       const ls = document.getElementById('loadingStatus');
       if (ls) ls.textContent = `Loading ${Math.round(state.progress)}%`;
+      updateMainLoadingArtwork(
+        document.querySelector('#loading-main-art svg'),
+        state.progress
+      );
     }
   }
 
   function syncPlayers() {
     if (!gpPlayers) return;
     const names = state.playerNames;
-    const max = LOADING_SCREEN.maxPlayerRows || 7;
+    const max = Math.min(LOADING_SCREEN.maxPlayerRows || 6, 6);
     const start = Math.max(0, Math.min(state.playerScroll, Math.max(0, names.length - max)));
     state.playerScroll = start;
     const end = Math.min(names.length, start + max);
@@ -78,6 +86,7 @@ export function createLoadingUi(opts) {
       html += `<li>${i + 1}# ${escapeHtml(names[i] || 'Player')}</li>`;
     }
     gpPlayers.innerHTML = html;
+    updateArtwork();
   }
 
   function syncEnemies() {
@@ -88,6 +97,7 @@ export function createLoadingUi(opts) {
       html += `<li>${i + 1}# ${escapeHtml(names[i])}</li>`;
     }
     gpEnemies.innerHTML = html;
+    updateArtwork();
   }
 
   function escapeHtml(s) {
@@ -96,6 +106,29 @@ export function createLoadingUi(opts) {
       .replace(/</g, '&lt;')
       .replace(/>/g, '&gt;')
       .replace(/"/g, '&quot;');
+  }
+
+  function updateArtwork() {
+    if (!gameplaySvg) return;
+    const names = state.playerNames;
+    const maxPlayerRows = Math.min(LOADING_SCREEN.maxPlayerRows || 6, 6);
+    const start = Math.max(
+      0,
+      Math.min(state.playerScroll, Math.max(0, names.length - maxPlayerRows))
+    );
+    const map = mapMeta();
+    const enemyNames = LOADING_SCREEN.enemyNames || [];
+    updateGameplayLoadingArtwork(gameplaySvg, {
+      progress: state.progress,
+      mapName: map.nameMap,
+      modeLabel: map.modeLabel,
+      players: names
+        .slice(start, start + maxPlayerRows)
+        .map((name, index) => `${start + index + 1}# ${name || 'Player'}`),
+      enemies: enemyNames.map((name, index) => `${index + 1}# ${name}`),
+      maxPlayerRows,
+      maxEnemyRows: 6,
+    });
   }
 
   /**
@@ -137,6 +170,7 @@ export function createLoadingUi(opts) {
       playerNames: state.playerNames,
       progress: state.progress,
     });
+    requestAnimationFrame(updateArtwork);
   }
 
   function hideReadyHint() {
@@ -213,13 +247,28 @@ export function createLoadingUi(opts) {
     return state.variant;
   }
 
+  const gameplayFallback = document.getElementById('loading-gameplay-fallback');
+  mountLoadingArtwork(
+    document.getElementById('loading-gameplay-art'),
+    '/Asset/AssetSVG/Ui/Loading_GamePlay.svg'
+  )
+    .then((svg) => {
+      gameplaySvg = svg;
+      updateArtwork();
+      if (gameplayFallback) gameplayFallback.hidden = true;
+    })
+    .catch((err) => {
+      if (gameplayFallback) gameplayFallback.hidden = false;
+      console.error('[loading] gameplay loading artwork failed', err);
+    });
+
   // Player list scroll when many names
-  if (gpPlayers) {
-    gpPlayers.addEventListener(
+  if (gameplayEl) {
+    gameplayEl.addEventListener(
       'wheel',
       (e) => {
         if (state.variant !== 'gameplay') return;
-        const max = LOADING_SCREEN.maxPlayerRows || 7;
+        const max = Math.min(LOADING_SCREEN.maxPlayerRows || 6, 6);
         if (state.playerNames.length <= max) return;
         e.preventDefault();
         state.playerScroll += e.deltaY > 0 ? 1 : -1;

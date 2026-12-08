@@ -23,6 +23,8 @@ import {
   EFFECT_IDS,
   SKILL_IDS,
 } from './constants.js';
+import { readSvgText } from '../../assets/readSvgText.js';
+import { pixelizeSvgIcons } from '../../view/artPool.js';
 import {
   getItemDef,
   getWeaponDef,
@@ -189,6 +191,8 @@ export function installPlayPanels(api) {
       const image = document.createElementNS(SVG_NS, 'image');
       image.setAttribute('data-icon-image', '1');
       image.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+      image.setAttribute('image-rendering', 'pixelated');
+      image.style.imageRendering = 'pixelated';
       g.appendChild(image);
       // Under number/mask layers so digits stay readable
       const numHost = api.findNumberHost(panel);
@@ -211,6 +215,8 @@ export function installPlayPanels(api) {
       image = document.createElementNS(SVG_NS, 'image');
       image.setAttribute('data-icon-image', '1');
       image.setAttribute('preserveAspectRatio', 'xMidYMid meet');
+      image.setAttribute('image-rendering', 'pixelated');
+      image.style.imageRendering = 'pixelated';
       g.appendChild(image);
     }
     if (rect) {
@@ -240,6 +246,31 @@ export function installPlayPanels(api) {
         image.removeAttribute('href');
         image.style.display = 'none';
         image.style.pointerEvents = 'none';
+      }
+    }
+    if (panel.id && api.state.svgRoot) {
+      const defs = api.ensureDefs();
+      if (defs) {
+        const clipId = `PlayerUIIconClip_${panel.id}`;
+        let clip = defs.querySelector(`[id="${clipId}"]`);
+        if (!clip) {
+          clip = document.createElementNS(SVG_NS, 'clipPath');
+          clip.setAttribute('id', clipId);
+          clip.setAttribute('clipPathUnits', 'userSpaceOnUse');
+          const clipRect = document.createElementNS(SVG_NS, 'rect');
+          clip.appendChild(clipRect);
+          defs.appendChild(clip);
+        }
+        const clipRect = clip.querySelector('rect');
+        if (clipRect) {
+          const clipSize = Math.max(0, size - 4);
+          const clipHalf = clipSize / 2;
+          clipRect.setAttribute('x', String(-clipHalf));
+          clipRect.setAttribute('y', String(-clipHalf));
+          clipRect.setAttribute('width', String(clipSize));
+          clipRect.setAttribute('height', String(clipSize));
+          g.setAttribute('clip-path', `url(#${clipId})`);
+        }
       }
     }
     g.setAttribute('pointer-events', imageHref || hitPad ? 'all' : 'none');
@@ -332,8 +363,14 @@ export function installPlayPanels(api) {
     api.state._btnArtReady = true;
     try {
       const res = await fetch(`${BTN_SVG_URL}?v=20261021b`);
-      if (!res.ok) return;
-      const doc = new DOMParser().parseFromString(await res.text(), 'image/svg+xml');
+      if (!res.ok) {
+        console.warn(`[playPanels] SVG request failed (${res.status})`);
+        return;
+      }
+      const doc = new DOMParser().parseFromString(
+        await pixelizeSvgIcons(await readSvgText(res, BTN_SVG_URL), BTN_SVG_URL),
+        'image/svg+xml'
+      );
       const defs = api.ensureDefs();
       if (!defs) return;
       const needIds = [
@@ -379,7 +416,8 @@ export function installPlayPanels(api) {
         api.state.iconAudioCloseTpl = tpl;
       }
       api.dressTakeButtons();
-    } catch (_) {
+    } catch (error) {
+      console.warn('[playPanels] Optional button SVG unavailable:', error);
       /* offline / missing — fallbacks still work */
     }
   }

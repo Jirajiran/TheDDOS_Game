@@ -19,6 +19,7 @@ import {
   isUnitVisualReady,
 } from './view/unitVisual.js';
 import { createMenuShell } from './ui/shell/menuShell.js';
+import { readSvgText } from './assets/readSvgText.js';
 
 export { BTN_SVG_URL, MAIN_MENU_SVG_URL, ROSTER_SLOTS } from './ui/menu/constants.js';
 
@@ -163,8 +164,13 @@ export function createMainMenuUi(opts) {
       try {
         const resp = await fetch('Asset/AssetSVG/Unit/Unit_Template.svg');
         if (resp.ok) {
-          const text = await resp.text();
+          const text = await readSvgText(
+            resp,
+            'Asset/AssetSVG/Unit/Unit_Template.svg'
+          );
           await initUnitVisualFromSvgText(text);
+        } else {
+          console.warn(`[TheDDOS] Unit_Template.svg request failed (${resp.status})`);
         }
       } catch (err) {
         console.warn('[TheDDOS] Failed to preload Unit_Template.svg for skin catalog:', err);

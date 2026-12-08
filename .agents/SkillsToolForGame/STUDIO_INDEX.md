@@ -7,7 +7,7 @@
   STUDIO_INDEX.md
   studio-architecture.md
   tools/          ← SortedWord.py, agent_cli.py, validators, …
-  skills/         ← orchestrator + SkillSortWord guide only
+  skills/         ← orchestrator + SkillSortWord + IDE prompt advisor
 
 .cursor/skills/   ← token-safe, reply-understanding, OOP reviewers
 .cursor/rules/    ← web-game-architect, game-studio-core, living-documentation, Deploy, AssetSVG, …
@@ -22,6 +22,7 @@ Doc/01_blueprint/LIVING_STATE.md
 | **A** สเปกยาว / dump | `skills/game-studio-orchestrator` | เขียนลง `Doc/` |
 | **B** บัคจุดเดียว (รู้พาธ) | แก้ตรง · `token-safe-work` | ไม่บังคับ SortedWord |
 | **B+** ไม่รู้ชั้น/สัญลักษณ์ | `tools/SortedWord.py` + orchestrator | `--search` / `--symbol` |
+| วางแผนและแก้โค้ด | `skills/adjacent-scope-prompt-advisor` | agent/model เดิม · ตรวจ sibling → แก้ → review diff → tests |
 | **C** trade-off | orchestrator Mode C | |
 | **D** บาลานซ์ | pack JSON + defs API | |
 | **E** รีแฟค | `.cursor/skills/*-reviewer` | |

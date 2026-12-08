@@ -14,6 +14,7 @@ import { preloadBlockArt } from '../view/blockArt.js';
 import { preloadVehicleArt } from '../view/vehicleArt.js';
 import { preloadEquipArtCache } from '../view/cosmetics.js';
 import { loadUiThemeCatalog } from '../ui/themeLoader.js';
+import { readSvgText } from '../assets/readSvgText.js';
 
 /**
  * @param {{
@@ -38,7 +39,7 @@ export async function ensureThemeArtReady(opts = {}) {
   if (!res.ok) {
     throw new Error(`Theme unit catalog missing: ${url} (${res.status})`);
   }
-  const text = await res.text();
+  const text = await readSvgText(res, url);
   if (text.indexOf('<svg') < 0) {
     throw new Error('Theme unit catalog is not SVG: ' + url);
   }

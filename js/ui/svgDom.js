@@ -16,8 +16,19 @@ export function setVisible(el, on) {
 export function parseMatrix(el) {
   const t = (el && el.getAttribute && el.getAttribute('transform')) || '';
   const m = /matrix\s*\(\s*([^)]+)\)/i.exec(t);
-  if (!m) return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
-  const p = m[1].split(/[\s,]+/).map(Number);
+  const translate = /translate\s*\(\s*([^)]+)\)/i.exec(t);
+  if (!m && !translate) return { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+  const p = (m ? m[1] : translate[1]).split(/[\s,]+/).map(Number);
+  if (!m) {
+    return {
+      a: 1,
+      b: 0,
+      c: 0,
+      d: 1,
+      e: Number.isFinite(p[0]) ? p[0] : 0,
+      f: Number.isFinite(p[1]) ? p[1] : 0,
+    };
+  }
   return {
     a: Number.isFinite(p[0]) ? p[0] : 1,
     b: Number.isFinite(p[1]) ? p[1] : 0,

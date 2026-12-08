@@ -6,6 +6,7 @@
 
 export const ART_POOL_PIXEL = 64;
 export const ART_POOL_CELL = 64;
+export const ART_POOL_MAX_EDGE = 1024;
 const ART_POOL_PALETTE_STEP = 16;
 const ART_POOL_ALPHA_CUT = 140;
 
@@ -154,6 +155,144 @@ export function downsampleToPixelArt(srcCanvas, destW, destH) {
   return out;
 }
 
+function boundedPixelSize(destW, destH) {
+  const rawWidth = Number(destW);
+  const rawHeight = Number(destH);
+  let width = Number.isFinite(rawWidth) ? Math.max(1, Math.ceil(rawWidth)) : 1;
+  let height = Number.isFinite(rawHeight) ? Math.max(1, Math.ceil(rawHeight)) : 1;
+  const scale = Math.min(1, ART_POOL_MAX_EDGE / Math.max(width, height));
+  if (scale < 1) {
+    width = Math.max(1, Math.floor(width * scale));
+    height = Math.max(1, Math.floor(height * scale));
+  }
+  return { width, height };
+}
+
+/** Map SVG viewBox units to the shared pixel density: 64 pixels per cell. */
+export function pixelFrameForBounds(width, height, sourceUnitsPerCell = ART_POOL_CELL) {
+  const unitsPerCell =
+    Number.isFinite(sourceUnitsPerCell) && sourceUnitsPerCell > 0
+      ? sourceUnitsPerCell
+      : ART_POOL_CELL;
+  const scale = ART_POOL_PIXEL / unitsPerCell;
+  const sourceWidth = Number(width);
+  const sourceHeight = Number(height);
+  return boundedPixelSize(
+    (Number.isFinite(sourceWidth) ? Math.max(1, sourceWidth) : 1) * scale,
+    (Number.isFinite(sourceHeight) ? Math.max(1, sourceHeight) : 1) * scale
+  );
+}
+
+/**
+ * Replace SVG icon and mobile-control art groups with shared-pipeline pixel
+ * rasters while retaining their ids and transforms for existing references.
+ */
+export async function pixelizeSvgIcons(svgMarkup, source = 'SVG UI icons') {
+  const parser = new DOMParser();
+  const doc = parser.parseFromString(String(svgMarkup || ''), 'image/svg+xml');
+  const root = doc.documentElement;
+  if (!root || root.localName !== 'svg' || doc.querySelector('parsererror')) {
+    throw new Error(`Could not parse ${source}`);
+  }
+
+  const icons = Array.from(root.querySelectorAll('g[id], symbol[id]')).filter(
+    (node) =>
+      node.childElementCount > 0 &&
+      /^(?:UI_Icon_|Ui_IconUi_|Icon_|ControPanelArea|ControHandle)/.test(
+        node.getAttribute('id') || ''
+      )
+  );
+  if (!icons.length) return svgMarkup;
+
+  const defs = root.querySelector('defs');
+  const styles = Array.from(root.querySelectorAll('style'));
+  const serializer = new XMLSerializer();
+  for (let i = 0; i < icons.length; i++) {
+    const icon = icons[i];
+    if (!icon.isConnected || icon.querySelector('image[data-pixel-art-icon]')) continue;
+
+    const probe = doc.createElementNS(root.namespaceURI, 'svg');
+    probe.setAttribute('width', '1280');
+    probe.setAttribute('height', '720');
+    probe.style.position = 'fixed';
+    probe.style.left = '-10000px';
+    probe.style.top = '-10000px';
+    probe.style.visibility = 'hidden';
+    if (defs) probe.appendChild(defs.cloneNode(true));
+    for (let s = 0; s < styles.length; s++) {
+      probe.appendChild(styles[s].cloneNode(true));
+    }
+
+    const probeIcon = icon.cloneNode(true);
+    probeIcon.removeAttribute('id');
+    probeIcon.removeAttribute('transform');
+    probe.appendChild(probeIcon);
+    document.body.appendChild(probe);
+    let bounds;
+    try {
+      const box = probeIcon.getBBox();
+      bounds = { x: box.x, y: box.y, width: box.width, height: box.height };
+    } catch (error) {
+      console.warn(`[artPool] Could not measure icon in ${source}:`, error);
+    } finally {
+      probe.remove();
+    }
+    if (
+      !bounds ||
+      !Number.isFinite(bounds.x) ||
+      !Number.isFinite(bounds.y) ||
+      !(bounds.width > 0) ||
+      !(bounds.height > 0)
+    ) {
+      console.warn(`[artPool] Skipping icon without measurable bounds in ${source}`);
+      continue;
+    }
+
+    const frame = pixelFrameForBounds(
+      bounds.width,
+      bounds.height,
+      Math.max(bounds.width, bounds.height)
+    );
+    const raster = doc.createElementNS(root.namespaceURI, 'svg');
+    raster.setAttribute('xmlns', root.namespaceURI);
+    raster.setAttribute('viewBox', `${bounds.x} ${bounds.y} ${bounds.width} ${bounds.height}`);
+    raster.setAttribute('width', String(frame.width));
+    raster.setAttribute('height', String(frame.height));
+    if (defs) raster.appendChild(defs.cloneNode(true));
+    for (let s = 0; s < styles.length; s++) {
+      raster.appendChild(styles[s].cloneNode(true));
+    }
+    const rasterIcon = icon.cloneNode(true);
+    rasterIcon.removeAttribute('id');
+    rasterIcon.removeAttribute('transform');
+    raster.appendChild(rasterIcon);
+
+    const entry = await rasterMarkupToEntry(
+      serializer.serializeToString(raster),
+      frame.width,
+      frame.height
+    );
+    if (!entry || !entry.dataUrl) {
+      console.warn(`[artPool] Could not pixelize icon in ${source}`);
+      continue;
+    }
+
+    while (icon.firstChild) icon.removeChild(icon.firstChild);
+    const image = doc.createElementNS(root.namespaceURI, 'image');
+    image.setAttribute('data-pixel-art-icon', '1');
+    image.setAttribute('x', String(bounds.x));
+    image.setAttribute('y', String(bounds.y));
+    image.setAttribute('width', String(bounds.width));
+    image.setAttribute('height', String(bounds.height));
+    image.setAttribute('preserveAspectRatio', 'none');
+    image.setAttribute('image-rendering', 'pixelated');
+    image.setAttribute('href', entry.dataUrl);
+    image.setAttributeNS('http://www.w3.org/1999/xlink', 'xlink:href', entry.dataUrl);
+    icon.appendChild(image);
+  }
+  return serializer.serializeToString(root);
+}
+
 function loadImageFromUrl(url, decoding) {
   return new Promise((resolve, reject) => {
     const img = new Image();
@@ -170,27 +309,33 @@ function loadImageFromUrl(url, decoding) {
  * @returns {Promise<ArtPoolEntry|null>}
  */
 export async function rasterMarkupToEntry(markup, destW, destH) {
-  const w = Math.max(1, destW | 0);
-  const h = Math.max(1, destH | 0);
   if (!markup) return null;
-  const hiW = w * 2;
-  const hiH = h * 2;
-  const url =
-    'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup);
+  const { width: w, height: h } = boundedPixelSize(destW, destH);
+  let url = '';
   try {
+    url = URL.createObjectURL(
+      new Blob([markup], { type: 'image/svg+xml;charset=utf-8' })
+    );
     const img = await loadImageFromUrl(url, 'async');
     const hi = document.createElement('canvas');
+    const hiW = w * 2;
+    const hiH = h * 2;
     hi.width = hiW;
     hi.height = hiH;
     const hctx = hi.getContext('2d');
+    if (!hctx) throw new Error('Could not create SVG raster canvas');
     hctx.imageSmoothingEnabled = false;
     hctx.clearRect(0, 0, hiW, hiH);
     hctx.drawImage(img, 0, 0, hiW, hiH);
     const canvas = downsampleToPixelArt(hi, w, h);
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    if (!ctx) throw new Error('Could not create pixel-art canvas');
     const imageData = ctx.getImageData(0, 0, w, h);
     const dataUrl = canvas.toDataURL('image/png');
-    const outImg = await loadImageFromUrl(dataUrl, 'async').catch(() => null);
+    const outImg = await loadImageFromUrl(dataUrl, 'async').catch((error) => {
+      console.warn('[artPool] Could not decode pixel-art PNG:', error);
+      return null;
+    });
     return {
       cellSize: ART_POOL_PIXEL,
       frameW: w,
@@ -202,8 +347,11 @@ export async function rasterMarkupToEntry(markup, destW, destH) {
       dataUrl,
       image: outImg,
     };
-  } catch (_) {
+  } catch (error) {
+    console.warn('[artPool] Could not rasterize SVG as pixel art:', error);
     return null;
+  } finally {
+    if (url) URL.revokeObjectURL(url);
   }
 }
 
@@ -215,47 +363,11 @@ export async function rasterMarkupToEntry(markup, destW, destH) {
  */
 export async function rasterSvgXmlToEntry(xmlSvg, framePx) {
   const px = Math.max(ART_POOL_PIXEL, framePx | 0);
-  const hiPx = px * 2;
-  const blob = new Blob(
-    ['<?xml version="1.0" encoding="UTF-8"?>' + xmlSvg],
-    { type: 'image/svg+xml;charset=utf-8' }
+  return rasterMarkupToEntry(
+    '<?xml version="1.0" encoding="UTF-8"?>' + xmlSvg,
+    px,
+    px
   );
-  const url = URL.createObjectURL(blob);
-  try {
-    const img = await loadImageFromUrl(url, 'sync');
-    if (typeof img.decode === 'function') {
-      try {
-        await img.decode();
-      } catch (_) {}
-    }
-    const hi = document.createElement('canvas');
-    hi.width = hiPx;
-    hi.height = hiPx;
-    const hctx = hi.getContext('2d');
-    hctx.imageSmoothingEnabled = false;
-    hctx.clearRect(0, 0, hiPx, hiPx);
-    hctx.drawImage(img, 0, 0, hiPx, hiPx);
-    const canvas = downsampleToPixelArt(hi, px, px);
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    const imageData = ctx.getImageData(0, 0, px, px);
-    const dataUrl = canvas.toDataURL('image/png');
-    const outImg = await loadImageFromUrl(dataUrl, 'async').catch(() => null);
-    return {
-      cellSize: ART_POOL_PIXEL,
-      frameW: px,
-      frameH: px,
-      anchorX: px / 2,
-      anchorY: px / 2,
-      pixelArt: true,
-      pixels: imageData.data.slice(),
-      dataUrl,
-      image: outImg,
-    };
-  } catch (_) {
-    return null;
-  } finally {
-    URL.revokeObjectURL(url);
-  }
 }
 
 export function yieldPaint() {

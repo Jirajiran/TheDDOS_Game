@@ -14,7 +14,8 @@
 │   └── mermaid_desktop_app.py
 └── skills/
     ├── game-studio-orchestrator/SKILL.md   # Mode A–H router
-    └── SkillSortWord/SKILL.md              # how to run the tool
+    ├── SkillSortWord/SKILL.md              # how to run the tool
+    └── adjacent-scope-prompt-advisor/SKILL.md # single-agent plan → code → diff → tests
 
 .cursor/
 ├── rules/     # always / glob guardrails (incl. living-documentation, game-studio-core)
@@ -32,6 +33,7 @@ Doc/
 | :--- | :--- |
 | ไม่รู้สัญลักษณ์อยู่ไหน | SortedWord tool |
 | บัคจุดเดียวรู้พาธ | ไม่บังคับ tool · แก้ตรง |
+| วางแผนและลงมือแก้ด้วย agent เดิม | `skills/adjacent-scope-prompt-advisor` |
 | อัปเดตความจำโปรเจกต์ | living-documentation rule → LIVING_STATE |
 | OOP audit | `.cursor/skills/*` |
 | Deploy / SVG / Bitmap / Audio | rules คู่ชื่อ |

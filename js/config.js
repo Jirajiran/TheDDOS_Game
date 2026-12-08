@@ -96,7 +96,7 @@ export const GameMode = Object.freeze({
 });
 
 /**
- * HTML loading labels (art ref: Loading_main / Loading_GamePlay SVG).
+ * Runtime labels for Loading_main.svg and Loading_GamePlay.svg.
  * worldPick keys match mainMenuUi: flat | resource | loadFile
  */
 export const LOADING_SCREEN = Object.freeze({

@@ -10,6 +10,8 @@ import {
   getThemeAssetPath,
   normalizeThemeId,
 } from '../assets/closedCatalog.js';
+import { readSvgText } from '../assets/readSvgText.js';
+import { pixelizeSvgIcons } from '../view/artPool.js';
 
 /** Swatch id → CSS custom property (without --). */
 export const THEME_SWATCH_MAP = Object.freeze({
@@ -151,7 +153,8 @@ export async function loadUiThemeCatalog(opts) {
   try {
     const res = await fetch(url, { cache: 'no-cache' });
     if (!res.ok) throw new Error(url + ' → ' + res.status);
-    text = await res.text();
+    const svgText = await readSvgText(res, url);
+    text = await pixelizeSvgIcons(svgText, url);
   } catch (err) {
     const msg = err && err.message ? err.message : String(err);
     console.warn('[themeLoader] UI_Catalog missing:', msg);

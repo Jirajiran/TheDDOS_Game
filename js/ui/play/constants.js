@@ -79,6 +79,11 @@ export const ANCHOR_PRESETS = Object.freeze({
     artE: ART_CX,
     artF: -ART_CY,
   }),
+  Anchor_Top_Left_3: Object.freeze({
+    kind: 'corner',
+    artE: ART_CX,
+    artF: -ART_CY,
+  }),
   Anchor_Center_1: Object.freeze({ kind: 'center', artE: 0, artF: 0 }),
   Anchor_Center_2: Object.freeze({ kind: 'center', artE: 0, artF: 0 }),
   Anchor_Center_3: Object.freeze({ kind: 'center', artE: 0, artF: 0 }),
@@ -122,7 +127,7 @@ export const CATEGORY_TO_CATALOG = Object.freeze({
   Other: 'Btn_Catalog_Other',
 });
 
-export const PLAYER_UI_SVG_URL = 'Asset/AssetSVG/Ui/PlayerUIGamePlay.svg';
+export const PLAYER_UI_SVG_URL = 'Asset/AssetSVG/Ui/PlayerUIGamePlay_HUD.svg';
 
 export const CRAFT_SLOT_COUNT = 20;
 export const HOTBAR_MAIN = 6;

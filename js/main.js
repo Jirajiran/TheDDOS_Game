@@ -1,23 +1,34 @@
 /**
- * Entry — HTML loading-main is already in the page (no SVG fetch).
+ * Entry — mount the authored loading SVG before importing the game modules.
  * Heavy graph loads via dynamic import().
  */
+import {
+  mountLoadingArtwork,
+  updateMainLoadingArtwork,
+} from './ui/loadingArtwork.js';
 
 const CACHE_BUST = '20261023k';
 
+let mainLoadingSvg = null;
+let bootProgress = 0;
+let bootLabel = '';
+
 function setBootUi(pct, _label) {
   const p = Math.max(0, Math.min(100, Math.round(pct)));
+  bootProgress = p;
+  bootLabel = String(_label || '').replace(/^\s*\d+%\s*[—-]\s*/, '');
   const fill = document.getElementById('loading-main-fill');
   if (fill) {
     fill.style.width = `${p}%`;
   }
+  updateMainLoadingArtwork(mainLoadingSvg, p, bootLabel);
   const statusEl = document.getElementById('loadingStatus');
   if (statusEl) {
     statusEl.textContent = `Loading ${p}%`;
   }
   const tipEl = document.getElementById('tipText');
-  if (tipEl && _label) {
-    tipEl.textContent = _label;
+  if (tipEl && bootLabel) {
+    tipEl.textContent = bootLabel;
   }
   // Keep legacy stubs in sync for fail path
   const legacy = document.getElementById('progress-fill');
@@ -100,6 +111,21 @@ function collectDom() {
 
 window.__theDdosPhase = 'main-ready';
 showMainLoading();
+mountLoadingArtwork(
+  document.getElementById('loading-main-art'),
+  '/Asset/AssetSVG/Ui/Loading_main.svg'
+)
+  .then((svg) => {
+    mainLoadingSvg = svg;
+    updateMainLoadingArtwork(svg, bootProgress, bootLabel);
+    const fallback = document.getElementById('loading-main-fallback');
+    if (fallback) fallback.hidden = true;
+  })
+  .catch((err) => {
+    const fallback = document.getElementById('loading-main-fallback');
+    if (fallback) fallback.hidden = false;
+    console.error('[TheDDOS] main loading artwork failed', err);
+  });
 setBootUi(2, '2% — Importing app modules…');
 
 (async function startTheDdos() {

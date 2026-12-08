@@ -751,7 +751,7 @@ function drawHeldWeapon(ctx, unit, aim, r, rimX, rimY, zoom, lw, weaponId, isPla
     ctx.translate(unit.x, unit.y);
     ctx.rotate(facing + packOff);
     if (kick > 0) ctx.translate(0, -kick);
-    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingEnabled = false;
     ctx.drawImage(
       img,
       layout.x * scale,
@@ -797,6 +797,7 @@ function drawWeaponCores(ctx, weaponId, unit, layout, scale) {
     if (!core) continue;
     ctx.save();
     ctx.globalAlpha = Math.max(0, Math.min(1, alpha));
+    ctx.imageSmoothingEnabled = false;
     ctx.drawImage(
       core,
       layout.x * scale,

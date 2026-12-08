@@ -9,6 +9,9 @@ import {
   ITEM_HOLD_FILE,
   UNIT_TEMPLATE_FILE,
 } from '../assets/closedCatalog.js';
+import { L3_SIZE } from '../config.js';
+import { readSvgText } from '../assets/readSvgText.js';
+import { pixelFrameForBounds, rasterMarkupToEntry } from './artPool.js';
 
 /** Guns / bullets live in ItemHold; Action_* arm poses stay on Unit_Template. */
 function holdSvgUrl() {
@@ -280,16 +283,6 @@ function hideId(root, id) {
   for (let i = 0; i < nodes.length; i++) hideEl(nodes[i]);
 }
 
-function svgToImage(markup) {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.decoding = 'async';
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup);
-  });
-}
-
 function mountHost(defsClone) {
   const host = document.createElementNS(SVG_NS, 'svg');
   host.setAttribute('xmlns', SVG_NS);
@@ -427,7 +420,7 @@ function sizeViewBox(root) {
  * The viewBox is the union, so gun art past SizeView is kept.
  * @returns {Promise<HTMLImageElement|null>}
  */
-async function rasterLocal(defs, clone, box, pad) {
+async function rasterLocal(defs, clone, box, pad, framePx) {
   if (!box || !(box.w > 1) || !(box.h > 1)) return null;
   const edge = pad == null ? 1 : pad;
   const vb = {
@@ -436,16 +429,17 @@ async function rasterLocal(defs, clone, box, pad) {
     w: box.w + edge * 2,
     h: box.h + edge * 2,
   };
-  const ppm = 4;
-  const pw = Math.max(32, Math.min(640, Math.ceil(vb.w * ppm)));
-  const ph = Math.max(32, Math.min(640, Math.ceil(vb.h * ppm)));
+  const pixelSize =
+    framePx || pixelFrameForBounds(vb.w, vb.h, L3_SIZE);
   const markup =
     `<svg xmlns="${SVG_NS}" xmlns:xlink="http://www.w3.org/1999/xlink" ` +
-    `width="${pw}" height="${ph}" viewBox="${vb.x} ${vb.y} ${vb.w} ${vb.h}">` +
+    `width="${pixelSize.width}" height="${pixelSize.height}" ` +
+    `viewBox="${vb.x} ${vb.y} ${vb.w} ${vb.h}">` +
     new XMLSerializer().serializeToString(defs) +
     new XMLSerializer().serializeToString(clone) +
     `</svg>`;
-  const img = await svgToImage(markup);
+  const entry = await rasterMarkupToEntry(markup, pixelSize.width, pixelSize.height);
+  const img = entry && entry.image;
   if (img) img._layout = vb;
   return img;
 }
@@ -477,16 +471,16 @@ function isolateCores(clone, sourceDoc, state, kind) {
 
 async function rasterFixed(defs, clone, vb) {
   if (!vb || !(vb.w > 1) || !(vb.h > 1)) return null;
-  const ppm = 4;
-  const pw = Math.max(32, Math.min(640, Math.ceil(vb.w * ppm)));
-  const ph = Math.max(32, Math.min(640, Math.ceil(vb.h * ppm)));
+  const pixelSize = pixelFrameForBounds(vb.w, vb.h, L3_SIZE);
   const markup =
     `<svg xmlns="${SVG_NS}" xmlns:xlink="http://www.w3.org/1999/xlink" ` +
-    `width="${pw}" height="${ph}" viewBox="${vb.x} ${vb.y} ${vb.w} ${vb.h}">` +
+    `width="${pixelSize.width}" height="${pixelSize.height}" ` +
+    `viewBox="${vb.x} ${vb.y} ${vb.w} ${vb.h}">` +
     new XMLSerializer().serializeToString(defs) +
     new XMLSerializer().serializeToString(clone) +
     `</svg>`;
-  const img = await svgToImage(markup);
+  const entry = await rasterMarkupToEntry(markup, pixelSize.width, pixelSize.height);
+  const img = entry && entry.image;
   if (img) img._layout = vb;
   return img;
 }
@@ -536,7 +530,8 @@ async function rasterIcon(sourceDoc, defs, groupId) {
   const plate = iconPlateBox(clone);
   const box = plate || measureBox(clone);
   host.remove();
-  return rasterLocal(defs, clone, box, 0);
+  const framePx = pixelFrameForBounds(box.w, box.h, Math.max(box.w, box.h));
+  return rasterLocal(defs, clone, box, 0, framePx);
 }
 
 /**
@@ -554,10 +549,14 @@ export function preloadWeaponBtnArt(table) {
         fetch(unitSvgUrl()),
         fetch(iconSvgUrl()),
       ]);
-      if (holdRes.ok) holdText = await holdRes.text();
-      if (unitRes.ok) unitText = await unitRes.text();
-      if (iconRes.ok) iconText = await iconRes.text();
+      if (holdRes.ok) holdText = await readSvgText(holdRes, holdSvgUrl());
+      else console.warn(`[weaponBtnArt] Hold SVG request failed (${holdRes.status})`);
+      if (unitRes.ok) unitText = await readSvgText(unitRes, unitSvgUrl());
+      else console.warn(`[weaponBtnArt] Unit SVG request failed (${unitRes.status})`);
+      if (iconRes.ok) iconText = await readSvgText(iconRes, iconSvgUrl());
+      else console.warn(`[weaponBtnArt] Icon SVG request failed (${iconRes.status})`);
     } catch (e) {
+      console.warn('[weaponBtnArt] Could not load SVG catalogs:', e);
       return;
     }
     if (unitText) {

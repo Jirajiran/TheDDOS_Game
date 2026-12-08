@@ -67,6 +67,7 @@ export function createHotbarDrag(hub) {
     const iconHref = getWeaponIconHref(
       (dragSlot && (dragSlot.weaponId || dragSlot.itemId)) || ''
     );
+    g.style.imageRendering = 'pixelated';
     g.style.background = iconHref
       ? 'center / contain no-repeat url("' + iconHref + '")'
       : hotbarDrag.color || '#6a7a8a';

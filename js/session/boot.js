@@ -7,6 +7,7 @@ import { runParallelStages, wait } from './loadPipeline.js';
 import { loadDefinitionPack } from '../defs/loadPack.js';
 import { warmSfxPool } from '../audio/sfx.js';
 import { loadThemesManifest } from '../assets/closedCatalog.js';
+import { readSvgText } from '../assets/readSvgText.js';
 
 export const BOOT_ASSETS = Object.freeze([
   { id: 'css', url: 'css/main.css' },
@@ -33,7 +34,9 @@ async function fetchAsset(entry) {
   if (!res.ok) {
     throw new Error(`${entry.id} → ${entry.url} (${res.status})`);
   }
-  const text = await res.text();
+  const text = /\.svg(?:$|\?)/i.test(entry.url)
+    ? await readSvgText(res, entry.url)
+    : await res.text();
   return { id: entry.id, url: entry.url, text, ok: true };
 }
 

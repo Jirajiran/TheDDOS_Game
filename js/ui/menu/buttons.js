@@ -1,4 +1,6 @@
 import { playSfx } from '../../audio/sfx.js';
+import { readSvgText } from '../../assets/readSvgText.js';
+import { pixelizeSvgIcons } from '../../view/artPool.js';
 import {
   BTN_SVG_URL,
   SVG_NS,
@@ -153,8 +155,14 @@ export function installMenuButtons(api) {
     if (!btn || !api.state.svgRoot || btn.dataset.audioArtReady === '1') return;
     try {
       const res = await fetch(`${BTN_SVG_URL}?v=20261021b`, { cache: 'no-cache' });
-      if (!res.ok) return;
-      const doc = new DOMParser().parseFromString(await res.text(), 'image/svg+xml');
+      if (!res.ok) {
+        console.warn(`[menuButtons] SVG request failed (${res.status})`);
+        return;
+      }
+      const doc = new DOMParser().parseFromString(
+        await pixelizeSvgIcons(await readSvgText(res, BTN_SVG_URL), BTN_SVG_URL),
+        'image/svg+xml'
+      );
       const trueSrc = doc.getElementById('btn_Audio_True');
       const falseSrc = doc.getElementById('btn_Audio_False');
       if (!trueSrc || !falseSrc) return;
@@ -202,8 +210,9 @@ export function installMenuButtons(api) {
       mountArt(trueSrc, 'true');
       mountArt(falseSrc, 'false');
       btn.dataset.audioArtReady = '1';
-    } catch (_) {
-      /* optional — syncAudioIcon falls back to baked icons */
+    } catch (error) {
+      console.warn('[menuButtons] Optional audio button SVG unavailable:', error);
+      /* syncAudioIcon falls back to baked icons */
     }
   }
   

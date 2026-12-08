@@ -73,10 +73,42 @@ import {
   saveMapFileAs,
 } from './fileStore.js';
 import { getUiCatalogNode, loadUiThemeCatalog } from '../ui/themeLoader.js';
+import { readSvgText } from '../assets/readSvgText.js';
+import {
+  mountLoadingArtwork,
+  updateMainLoadingArtwork,
+} from '../ui/loadingArtwork.js';
 
 const PACK_BASE = 'data/pack/';
 const MAX_HISTORY = 60;
 const TRAY_CACHE_KEY = 'theddos_editor_trays';
+let editorLoadingSvg = null;
+let editorLoadingArtworkPromise = null;
+let editorLoadingProgress = 0;
+let editorLoadingLabel = 'Reading pack…';
+
+function ensureEditorLoadingArtwork() {
+  if (!editorLoadingArtworkPromise) {
+    editorLoadingArtworkPromise = mountLoadingArtwork(
+      document.getElementById('editor-loading-art'),
+      '/Asset/AssetSVG/Ui/Loading_main.svg'
+    )
+      .then((svg) => {
+        editorLoadingSvg = svg;
+        updateMainLoadingArtwork(svg, editorLoadingProgress, editorLoadingLabel);
+        const fallback = document.getElementById('editor-loading-fallback');
+        if (fallback) fallback.hidden = true;
+        return svg;
+      })
+      .catch((err) => {
+        const fallback = document.getElementById('editor-loading-fallback');
+        if (fallback) fallback.hidden = false;
+        console.error('[editor] loading artwork failed', err);
+        return null;
+      });
+  }
+  return editorLoadingArtworkPromise;
+}
 
 const state = {
   pack: null,
@@ -193,7 +225,7 @@ async function fetchTextLogged(url, label) {
     console.error('[editor] HTTP', res.status, label, url);
     throw new Error(label + ' ' + url + ' → ' + res.status);
   }
-  return res.text();
+  return readSvgText(res, label || url);
 }
 
 async function loadThemeArtIntoPack(pack, onStatus) {
@@ -1960,6 +1992,7 @@ function packDefsReady(pack) {
 async function runLoading(opts) {
   const force = !!(opts && opts.force);
   const loadArt = !!(opts && opts.themeArt);
+  void ensureEditorLoadingArtwork();
   show('loading');
   const label = document.getElementById('editor-load-label');
   const error = document.getElementById('editor-load-error');
@@ -1969,9 +2002,12 @@ async function runLoading(opts) {
   let progress = 4;
   const setProgress = (pct, text) => {
     progress = Math.max(0, Math.min(100, pct));
+    editorLoadingProgress = progress;
+    if (text) editorLoadingLabel = text;
     if (label) label.textContent = text || label.textContent;
     if (fill) fill.style.width = progress + '%';
     if (pctEl) pctEl.textContent = 'Loading ' + Math.round(progress) + '%';
+    updateMainLoadingArtwork(editorLoadingSvg, progress, editorLoadingLabel);
   };
   if (!force && loadArt && packArtCatalogsReady(state.pack)) {
     setProgress(100, 'Ready (cached catalogs)');
@@ -2346,7 +2382,7 @@ function bindCreate() {
         state.doc.pathCols = clampSide(cols.value) || state.doc.pathCols;
         state.doc.pathRows = clampSide(rows.value) || state.doc.pathRows;
       } else {
-        // Blank None/NOPE: empty catalogs — still seed 2 default teams (Player / Enemy).
+        // Blank maps copy pack skills while leaving the other catalogs empty.
         state.doc = createMapDoc({
           name: document.getElementById('editor-name').value,
           pathCols: cols.value,
@@ -2354,7 +2390,7 @@ function bindCreate() {
           units: {},
           weapons: {},
           items: {},
-          skills: {},
+          skills: sheets.skills,
           rules: sheets.rules,
           damageMatrix: sheets.damageMatrix,
         });

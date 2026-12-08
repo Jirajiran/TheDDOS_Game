@@ -9,7 +9,10 @@ import {
   normalizeVehicleArtBase,
   vehicleStateArtGroupId,
 } from '../assets/closedCatalog.js';
+import { L3_SIZE } from '../config.js';
 import { GAME_PACK } from '../defs/gamePack.js';
+import { readSvgText } from '../assets/readSvgText.js';
+import { pixelFrameForBounds, rasterMarkupToEntry } from './artPool.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
 function vehicleSvgUrl() {
@@ -214,16 +217,6 @@ function collectAnchors(clone) {
   };
 }
 
-function svgToImage(markup) {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.decoding = 'async';
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup);
-  });
-}
-
 function mountHost(defsClone) {
   const host = document.createElementNS(SVG_NS, 'svg');
   host.setAttribute('xmlns', SVG_NS);
@@ -274,9 +267,7 @@ async function rasterState(sourceDoc, defs, groupId) {
     ? { x: sizeView.x + sizeView.w * 0.5, y: sizeView.y + sizeView.h * 0.5 }
     : { x: vb.x + vb.w * 0.5, y: vb.y + vb.h * 0.5 };
   if (anchors && !anchors.origin) anchors.origin = origin;
-  const ppm = 3;
-  const pw = Math.max(48, Math.min(768, Math.ceil(vb.w * ppm)));
-  const ph = Math.max(48, Math.min(768, Math.ceil(vb.h * ppm)));
+  const framePx = pixelFrameForBounds(vb.w, vb.h, L3_SIZE);
   const painted = src.cloneNode(true);
   painted.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
   const hideList = painted.querySelectorAll('[id]');
@@ -286,11 +277,13 @@ async function rasterState(sourceDoc, defs, groupId) {
   }
   const markup =
     `<svg xmlns="${SVG_NS}" xmlns:xlink="http://www.w3.org/1999/xlink" ` +
-    `width="${pw}" height="${ph}" viewBox="${vb.x} ${vb.y} ${vb.w} ${vb.h}">` +
+    `width="${framePx.width}" height="${framePx.height}" ` +
+    `viewBox="${vb.x} ${vb.y} ${vb.w} ${vb.h}">` +
     new XMLSerializer().serializeToString(defs) +
     new XMLSerializer().serializeToString(painted) +
     `</svg>`;
-  const img = await svgToImage(markup);
+  const entry = await rasterMarkupToEntry(markup, framePx.width, framePx.height);
+  const img = entry && entry.image;
   if (!img) return null;
   return { img: img, layout: vb, origin: origin, anchors: anchors };
 }
@@ -301,9 +294,13 @@ export function preloadVehicleArt() {
     let text = '';
     try {
       const res = await fetch(vehicleSvgUrl());
-      if (!res.ok) return;
-      text = await res.text();
+      if (!res.ok) {
+        console.warn(`[vehicleArt] SVG request failed (${res.status})`);
+        return;
+      }
+      text = await readSvgText(res, vehicleSvgUrl());
     } catch (e) {
+      console.warn('[vehicleArt] Could not load vehicle SVG:', e);
       return;
     }
     const doc = new DOMParser().parseFromString(text, 'image/svg+xml');

@@ -11,6 +11,10 @@
   <body>
     <section id="screen-loading" class="editor-loading-screen" hidden aria-label="Loading">
       <div class="loading-view loading-view--main editor-loading-view">
+        <div id="editor-loading-art" class="loading-artwork-host" aria-hidden="true">
+          <img src="/Asset/AssetSVG/Ui/Loading_main.svg" alt="" />
+        </div>
+        <div id="editor-loading-fallback" class="loading-artwork-fallback" hidden>
         <div class="bg-overlay"></div>
         <div class="loading-content">
           <div class="brand-logo" id="editor-loading-title">
@@ -30,8 +34,9 @@
               <div class="fill-progress" id="editor-load-fill"></div>
             </div>
           </div>
-          <p id="editor-load-error" class="editor-error"></p>
         </div>
+        </div>
+        <p id="editor-load-error" class="editor-error editor-loading-error"></p>
       </div>
     </section>
 

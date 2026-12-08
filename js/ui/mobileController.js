@@ -5,6 +5,8 @@
  */
 
 import { GAME_PACK } from '../config.js';
+import { readSvgText } from '../assets/readSvgText.js';
+import { pixelizeSvgIcons } from '../view/artPool.js';
 
 const SVG_URL = 'Asset/AssetSVG/Ui/mobile_controller.svg';
 const AREA_RADIUS = 89.3;
@@ -56,10 +58,20 @@ export async function createMobileController(stage) {
     _lastTap: 0,
   };
   const res = await fetch(SVG_URL);
-  if (!res.ok || !stage) return { pose, setShown() {} };
+  if (!res.ok) {
+    console.warn(`[mobileController] SVG request failed: ${SVG_URL} (${res.status})`);
+    return { pose, setShown() {} };
+  }
+  if (!stage) return { pose, setShown() {} };
 
   const wrap = document.createElement('div');
-  wrap.innerHTML = await res.text();
+  try {
+    const svgText = await readSvgText(res, SVG_URL);
+    wrap.innerHTML = await pixelizeSvgIcons(svgText, SVG_URL);
+  } catch (error) {
+    console.warn(`[mobileController] Could not load SVG ${SVG_URL}:`, error);
+    return { pose, setShown() {} };
+  }
   const svg = wrap.querySelector('svg');
   if (!svg) return { pose, setShown() {} };
   svg.setAttribute('width', '100%');

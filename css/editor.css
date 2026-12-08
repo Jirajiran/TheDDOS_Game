@@ -9,6 +9,11 @@ body {
   font: 16px/1.4 "Trebuchet MS", "Segoe UI", Tahoma, sans-serif;
 }
 
+body {
+  display: grid;
+  place-items: center;
+}
+
 button,
 input,
 select {
@@ -17,8 +22,9 @@ select {
 }
 
 .editor-screen {
-  height: 100vh;
-  height: 100dvh;
+  width: var(--stage-width);
+  height: var(--stage-height);
+  aspect-ratio: 16 / 9;
   overflow: hidden;
   display: flex;
   align-items: center;
@@ -48,15 +54,19 @@ select {
   color: #ffb4a8;
 }
 
-/* Boot-style loading (THE DDOS + red bar) — shares css/main.css loading-view rules */
-.editor-loading-screen {
+/* Editor boot loading uses the same authored SVG artwork as the game. */
+#screen-loading.editor-loading-screen {
   position: fixed;
-  inset: 0;
+  inset: auto;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: var(--stage-width);
+  height: var(--stage-height);
+  aspect-ratio: 16 / 9;
   z-index: 100;
   margin: 0;
   padding: 0;
-  height: 100vh;
-  height: 100dvh;
 }
 
 .editor-loading-screen[hidden] {
@@ -68,7 +78,13 @@ select {
   inset: 0;
 }
 
-.editor-loading-screen .editor-error {
+.editor-loading-screen .editor-loading-error {
+  position: absolute;
+  z-index: 4;
+  left: 50%;
+  bottom: 7%;
+  margin: 0;
+  transform: translateX(-50%);
   color: #ff6b5a;
   text-align: center;
   max-width: 90%;
@@ -143,7 +159,12 @@ select {
 
 .editor-work {
   position: fixed;
-  inset: 0;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  width: var(--stage-width);
+  height: var(--stage-height);
+  aspect-ratio: 16 / 9;
   display: grid;
   grid-template-rows: auto minmax(0, 1fr) auto;
   overflow: hidden;
@@ -595,7 +616,7 @@ select {
 }
 
 /* Map mode: no right TABS panel tray — palette + bottom tools + inspector only. */
-.editor-work[data-mode='map'] .editor-panel-tray {
+.editor-work .editor-panel-tray {
   display: none !important;
 }
 

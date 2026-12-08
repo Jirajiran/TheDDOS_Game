@@ -30,6 +30,7 @@ import {
 import { getActiveSlot, isWeaponSlot } from '../player/inventory.js';
 import { isMeleeSwingOpen } from '../combat/meleeTools.js';
 import { getBtnActionArmPoses } from './weaponBtnArt.js';
+import { readSvgText } from '../assets/readSvgText.js';
 import {
   ART_POOL_PIXEL,
   artPoolKeyLayer,
@@ -728,13 +729,17 @@ async function ensureItemHoldText() {
   if (_itemHoldText) return true;
   try {
     const res = await fetch(ITEM_HOLD_FILE() + '?v=20261126a', { cache: 'no-cache' });
-    if (!res.ok) return false;
-    _itemHoldText = await res.text();
+    if (!res.ok) {
+      console.warn(`[unitVisual] ItemHold SVG request failed (${res.status})`);
+      return false;
+    }
+    _itemHoldText = await readSvgText(res, ITEM_HOLD_FILE());
     const doc = new DOMParser().parseFromString(_itemHoldText, 'image/svg+xml');
     const defs = doc.querySelector('defs');
     _itemHoldDefsHtml = defs ? defs.innerHTML : '';
     return true;
   } catch (e) {
+    console.warn('[unitVisual] Could not load ItemHold SVG:', e);
     return false;
   }
 }

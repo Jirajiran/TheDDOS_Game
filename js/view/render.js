@@ -817,7 +817,7 @@ function drawProjectiles(ctx, pools, zoom, match) {
         ctx.save();
         ctx.translate(p.x, p.y);
         ctx.rotate(aim - Math.PI / 2);
-        ctx.imageSmoothingEnabled = true;
+        ctx.imageSmoothingEnabled = false;
         ctx.drawImage(shot, -lay.w * 0.5, -lay.h * 0.5, lay.w, lay.h);
         if (bulletTint && String(bulletTint).trim().toLowerCase() !== '#ffe08a') {
           ctx.globalCompositeOperation = 'multiply';

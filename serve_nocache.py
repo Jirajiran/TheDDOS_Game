@@ -1,8 +1,10 @@
 """Local static server with Cache-Control: no-store (avoids stale ES modules)."""
+import webbrowser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 
 HOST = "127.0.0.1"
 PORT = 8080
+URL = f"http://{HOST}:{PORT}/"
 
 
 class NoCacheHandler(SimpleHTTPRequestHandler):
@@ -29,11 +31,13 @@ if __name__ == "__main__":
     try:
         server = ThreadingHTTPServer((HOST, PORT), NoCacheHandler)
     except OSError as exc:
-        print(f"[ERROR] Cannot bind http://{HOST}:{PORT}/ — {exc}")
+        print(f"[ERROR] Cannot bind {URL} — {exc}")
         print("Another process is using this port. Close the old play-local window or rerun play-local.bat.")
         raise SystemExit(1) from exc
-    print(f"TheDDOS no-cache HTTP on http://{HOST}:{PORT}/")
+    print(f"TheDDOS no-cache HTTP on {URL}")
     print("Ctrl+C to stop.")
+    if not webbrowser.open(URL, new=2):
+        print(f"[WARN] Could not open a browser automatically. Open {URL} manually.")
     try:
         server.serve_forever()
     except KeyboardInterrupt:

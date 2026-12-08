@@ -1,8 +1,10 @@
 /**
- * PlayerUIGamePlay.svg — play HUD.
+ * PlayerUIGamePlay_HUD.svg — play HUD.
  * Layout is the core. Panels, chat, and buttons attach to it.
  */
 import { createMobileController } from './ui/mobileController.js';
+import { readSvgText } from './assets/readSvgText.js';
+import { pixelizeSvgIcons } from './view/artPool.js';
 import { parseMatrix, setMatrix, setVisible, svgById } from './ui/svgDom.js';
 import { installPlayButtons } from './ui/play/buttons.js';
 import { installPlayChat } from './ui/play/chat.js';
@@ -75,9 +77,10 @@ export function createPlayerUiGamePlay(opts) {
 api.mountSvg = async function mountSvg() {
   if (!api.mount) return false;
   const stage = api.ensureStage();
-  const res = await fetch(`${PLAYER_UI_SVG_URL}?v=20261025b`);
+  const res = await fetch(`${PLAYER_UI_SVG_URL}?v=20261208b`);
   if (!res.ok) throw new Error(`PlayerUI SVG ${res.status}`);
-  stage.innerHTML = await res.text();
+  const svgText = await readSvgText(res, PLAYER_UI_SVG_URL);
+  stage.innerHTML = await pixelizeSvgIcons(svgText, PLAYER_UI_SVG_URL);
   api.state.svgRoot =
     stage.querySelector('svg') ||
     (stage.firstElementChild && stage.firstElementChild.tagName === 'svg'

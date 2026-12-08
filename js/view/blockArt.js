@@ -4,7 +4,9 @@
  */
 
 import { BLOCK_ART_FILE, BLOCK_ART_IDS } from '../assets/closedCatalog.js';
+import { readSvgText } from '../assets/readSvgText.js';
 import { L3_SIZE } from '../config.js';
+import { pixelFrameForBounds, rasterMarkupToEntry } from './artPool.js';
 import { idMatchesBase, pivotMarkerLocal, stripFlSuffix } from './vehicleArt.js';
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -145,16 +147,6 @@ function mountHost(defsClone) {
   return host;
 }
 
-function svgToImage(markup) {
-  return new Promise((resolve) => {
-    const img = new Image();
-    img.decoding = 'async';
-    img.onload = () => resolve(img);
-    img.onerror = () => resolve(null);
-    img.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(markup);
-  });
-}
-
 async function collectGroupArt(sourceDoc, defs, groupId) {
   const src = sourceDoc.getElementById(groupId);
   if (!src) return null;
@@ -207,9 +199,7 @@ async function collectGroupArt(sourceDoc, defs, groupId) {
   const origin = sizeBox
     ? { x: sizeBox.x + sizeBox.w * 0.5, y: sizeBox.y + sizeBox.h * 0.5 }
     : { x: vb.x + vb.w * 0.5, y: vb.y + vb.h * 0.5 };
-  const ppm = 2;
-  const pw = Math.max(48, Math.min(1024, Math.ceil(vb.w * ppm)));
-  const ph = Math.max(48, Math.min(1024, Math.ceil(vb.h * ppm)));
+  const framePx = pixelFrameForBounds(vb.w, vb.h, L3_SIZE);
   const painted = src.cloneNode(true);
   painted.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
   const hidePaint = painted.querySelectorAll('[id]');
@@ -222,11 +212,13 @@ async function collectGroupArt(sourceDoc, defs, groupId) {
   }
   const markup =
     `<svg xmlns="${SVG_NS}" xmlns:xlink="http://www.w3.org/1999/xlink" ` +
-    `width="${pw}" height="${ph}" viewBox="${vb.x} ${vb.y} ${vb.w} ${vb.h}">` +
+    `width="${framePx.width}" height="${framePx.height}" ` +
+    `viewBox="${vb.x} ${vb.y} ${vb.w} ${vb.h}">` +
     new XMLSerializer().serializeToString(defs) +
     new XMLSerializer().serializeToString(painted) +
     `</svg>`;
-  const img = await svgToImage(markup);
+  const entry = await rasterMarkupToEntry(markup, framePx.width, framePx.height);
+  const img = entry && entry.image;
   return {
     pivots,
     // one cell — guns stay 1:1; sizeBox carries full W×H footprint
@@ -245,9 +237,13 @@ export function preloadBlockArt() {
     let text = '';
     try {
       const res = await fetch(blockSvgUrl());
-      if (!res.ok) return;
-      text = await res.text();
+      if (!res.ok) {
+        console.warn(`[blockArt] SVG request failed (${res.status})`);
+        return;
+      }
+      text = await readSvgText(res, blockSvgUrl());
     } catch (e) {
+      console.warn('[blockArt] Could not load block SVG:', e);
       return;
     }
     const doc = new DOMParser().parseFromString(text, 'image/svg+xml');

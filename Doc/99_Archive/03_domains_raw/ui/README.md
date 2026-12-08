@@ -9,7 +9,7 @@
 
 ## แผงอัปเกรด (ล็อก)
 
-แผงอยู่ใน `Asset/AssetSVG/Ui/PlayerUIGamePlay.svg` ภายใต้ `Anchor_Top_Left_3` ชิ้นที่ใช้คือ `Panel_Upgrate`, `Slot_CurrentWeapon`, `LoadUpgrate`, `Btn_Press_false_TakeWeapon`, `Slot_Done_Upgrate` เปิดเมื่อซิมส่ง `pendingUi` ชนิด `upgrade` จากโรงงาน `FACTORY_WEAPON` แล้ว `consumePendingUi` เรียก `setUpgradeOpen` เดินออกจากโรงงานแล้วซ่อนแผง
+แผงอยู่ใน `Asset/AssetSVG/Ui/PlayerUIGamePlay_HUD.svg` ภายใต้ `Anchor_Top_Left_3` ชิ้นที่ใช้คือ `Panel_Upgrate`, `Slot_CurrentWeapon`, `LoadUpgrate`, `Btn_Press_false_TakeWeapon`, `Slot_Done_Upgrate` เปิดเมื่อซิมส่ง `pendingUi` ชนิด `upgrade` จากโรงงาน `FACTORY_WEAPON` แล้ว `consumePendingUi` เรียก `setUpgradeOpen` เดินออกจากโรงงานแล้วซ่อนแผง
 
 รับเฉพาะช่องที่ `kind` เป็นอาวุธ และมีแถวใน `data/pack/weapon_upgrades.json` กด `Btn_Press_false_TakeWeapon` แล้วซิมเลือกเอง ถ้ามีผลพร้อมจึงรับคืน ไม่งั้นฝากปืนในช่องปัจจุบัน คลิกหรือลากลง `Slot_CurrentWeapon` ฝากอย่างเดียว คลิกหรือลากลง `Slot_Done_Upgrate` รับคืนอย่างเดียว ปืนผลมีแถวใน `items.json` จึงเข้าช่องว่างได้ และบอกว่าเต็มเฉพาะเมื่อไม่มีช่องว่าง ชื่อโรงงานย่อให้พอกรอบ ปุ่ม Take พักที่ False และตอนกดเป็น True จาก `Btn.svg` ทีละใบ ตัวหนังสือบน HUD เลือกไม่ได้ ยกเว้นช่องแชท `GunDetail` บอกว่าใส่ได้หรือไม่ได้ค้าง `gunDetailDwellSec` วินาที
 

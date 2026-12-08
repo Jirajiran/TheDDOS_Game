@@ -68,9 +68,13 @@
         </div>
       </section>
 
-      <!-- Loading UI = HTML/CSS (SVG files = art reference only) -->
+      <!-- Authored SVG loading artwork with dynamic runtime status overlays. -->
       <section id="screen-loading" class="screen is-active" aria-label="Loading">
         <div id="loading-main" class="loading-view loading-view--main" aria-label="Boot loading">
+          <div id="loading-main-art" class="loading-artwork-host" aria-hidden="true">
+            <img src="/Asset/AssetSVG/Ui/Loading_main.svg" alt="" />
+          </div>
+          <div id="loading-main-fallback" class="loading-artwork-fallback" hidden>
           <div class="bg-overlay"></div>
           <div class="loading-content">
             <!-- Brand Logo SVG Extracted Directly from Mockup -->
@@ -99,12 +103,15 @@
               </div>
             </div>
 
-            <!-- Status Error message container -->
-            <p id="loading-main-status" class="loading-view__status" hidden></p>
           </div>
+          </div>
+          <p id="loading-main-status" class="loading-status-overlay" hidden></p>
         </div>
         <div id="loading-gameplay" class="loading-view loading-view--gameplay" hidden aria-label="Match loading">
-          <div class="loading-gp">
+          <div id="loading-gameplay-art" class="loading-artwork-host" aria-hidden="true">
+            <img src="/Asset/AssetSVG/Ui/Loading_GamePlay.svg" alt="" />
+          </div>
+          <div id="loading-gameplay-fallback" class="loading-gp loading-artwork-fallback" hidden aria-hidden="true">
             <h1 id="loading-gp-map" class="loading-gp__map">NAMEMAP</h1>
             <div class="loading-gp__mid">
               <div class="loading-gp__left">
@@ -126,10 +133,10 @@
               <div class="loading-bar loading-bar--gp" role="progressbar" aria-valuemin="0" aria-valuemax="100">
                 <div id="loading-gp-fill" class="loading-bar__fill"></div>
               </div>
-              <p id="loading-gp-status" class="loading-view__status" hidden></p>
-              <p id="loading-gp-ready" class="loading-gp__ready" hidden>Click or tap anywhere to start</p>
             </div>
           </div>
+          <p id="loading-gp-status" class="loading-status-overlay" hidden></p>
+          <p id="loading-gp-ready" class="loading-gp__ready" hidden>Click or tap anywhere to start</p>
         </div>
         <!-- Hidden legacy progress nodes. Errors stay on the visible loading view. -->
         <div id="loading-boot-panel" class="loading-panel" hidden>
