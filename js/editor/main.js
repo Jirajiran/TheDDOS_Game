@@ -1798,7 +1798,8 @@ function bindWork() {
           );
           return;
         }
-        window.location.href = 'index.html#/loading#from=editor';
+        // ?skip=1: boot fast-path (pack only) — test play reaches the match sooner.
+        window.location.href = 'index.html?skip=1#/loading#from=editor';
       };
       if (typeof window.onEditorTestPlay === 'function') {
         try {

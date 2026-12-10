@@ -6,6 +6,7 @@ import {
   mountLoadingArtwork,
   updateMainLoadingArtwork,
 } from './ui/loadingArtwork.js';
+import { getSkipGate, isSkipLoadEnabled } from './session/skipLoad.js';
 
 const CACHE_BUST = '20261023k';
 
@@ -111,7 +112,15 @@ function collectDom() {
 
 window.__theDdosPhase = 'main-ready';
 showMainLoading();
-mountLoadingArtwork(
+// Arm F2 / triple-click-logo skip before the heavy import; boot.js consumes it.
+const skipGate = getSkipGate();
+skipGate.promise.then(() => setBootUi(100, '100% — Ready (skip loading)'));
+const skipLoad = isSkipLoadEnabled() || skipGate.isSkipped;
+if (skipLoad) {
+  const fallback = document.getElementById('loading-main-fallback');
+  if (fallback) fallback.hidden = false;
+  setBootUi(100, '100% — Ready (skip loading)');
+} else mountLoadingArtwork(
   document.getElementById('loading-main-art'),
   '/Asset/AssetSVG/Ui/Loading_main.svg'
 )
@@ -126,12 +135,12 @@ mountLoadingArtwork(
     if (fallback) fallback.hidden = false;
     console.error('[TheDDOS] main loading artwork failed', err);
   });
-setBootUi(2, '2% — Importing app modules…');
+if (!skipLoad) setBootUi(2, '2% — Importing app modules…');
 
 (async function startTheDdos() {
   try {
     window.__theDdosPhase = 'import-app';
-    setBootUi(4, '4% — Loading app.js (+ sim/config)…');
+    if (!skipGate.isSkipped) setBootUi(4, '4% — Loading app.js (+ sim/config)…');
 
     const mod = await import('./app.js');
     if (!mod || typeof mod.createApp !== 'function') {
@@ -139,14 +148,14 @@ setBootUi(2, '2% — Importing app modules…');
     }
 
     window.__theDdosPhase = 'create-app';
-    setBootUi(12, '12% — Creating Local Host…');
+    if (!skipGate.isSkipped) setBootUi(12, '12% — Creating Local Host…');
     const app = mod.createApp(collectDom());
 
     window.__theDdos = app;
     window.__wantToPlay = app;
     window.__theDdosPhase = 'boot';
 
-    setBootUi(18, '18% — Boot preload…');
+    if (!skipGate.isSkipped) setBootUi(18, '18% — Boot preload…');
     const ok = await app.boot();
     if (!ok) {
       window.__theDdosPhase = 'failed';

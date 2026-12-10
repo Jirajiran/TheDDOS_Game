@@ -8,6 +8,7 @@ import { loadDefinitionPack } from '../defs/loadPack.js';
 import { warmSfxPool } from '../audio/sfx.js';
 import { loadThemesManifest } from '../assets/closedCatalog.js';
 import { readSvgText } from '../assets/readSvgText.js';
+import { getSkipGate, isSkipLoadEnabled } from './skipLoad.js';
 
 export const BOOT_ASSETS = Object.freeze([
   { id: 'css', url: 'css/main.css' },
@@ -38,11 +39,27 @@ async function fetchAsset(entry) {
   return { id: entry.id, url: entry.url, text, ok: true };
 }
 
+const SKIPPED = Symbol('skip-load');
+
+export async function runBootPreload(onProgress, options = {}) {
+  const gate = options.skipGate || getSkipGate();
+  try {
+    return await runBootPreloadInner(onProgress, options, gate);
+  } finally {
+    gate.dispose();
+  }
+}
+
 /**
  * @param {(pct: number, label: string) => void} onProgress
- * @param {{ requiredDomIds?: string[] }} [options]
+ * @param {{ requiredDomIds?: string[], skip?: boolean }} [options]
  */
-export async function runBootPreload(onProgress, options = {}) {
+async function runBootPreloadInner(onProgress, options = {}, gate = getSkipGate()) {
+  const envSkip = options.skip != null ? !!options.skip : isSkipLoadEnabled();
+  // F2 / triple-click-logo during preload races the skippable segments.
+  // The definition pack is NOT raced: it is required registry data
+  // (weapons/items/craft), not skippable preload art.
+  const raceSkip = (p) => (gate.isSkipped ? Promise.resolve(SKIPPED) : Promise.race([p, gate.promise.then(() => SKIPPED)]));
   const report = (pct, label) => {
     onProgress(Math.max(0, Math.min(100, pct)), label);
   };
@@ -67,6 +84,25 @@ export async function runBootPreload(onProgress, options = {}) {
     }
   }
 
+  if (envSkip || gate.isSkipped) {
+    // Skip mode: no asset prefetch / themes / sfx warm — pack only, then ready.
+    report(60, 'Skip loading — definition pack only…');
+    const packWarnings = [];
+    const packResult = await loadDefinitionPack({ onWarn: (m) => packWarnings.push(String(m)) });
+    if (!packResult.ok) {
+      throw new Error(packResult.error || 'Definition pack failed to load');
+    }
+    report(100, 'Ready — skip loading');
+    return {
+      ready: true,
+      assets: Object.create(null),
+      warnings: ['skip-load', ...packWarnings],
+      bootedAt: Date.now(),
+      themeArtDeferred: true,
+      skipped: true,
+    };
+  }
+
   report(20, 'Shell OK — parallel asset prefetch…');
 
   const stages = BOOT_ASSETS.map((entry) => ({
@@ -76,18 +112,26 @@ export async function runBootPreload(onProgress, options = {}) {
     run: () => fetchAsset(entry),
   }));
 
-  const { results, warnings, failedRequired } = await runParallelStages(stages, {
+  const stageOut = await raceSkip(runParallelStages(stages, {
     defaultTimeoutMs: ASSET_TIMEOUT_MS + 500,
     onProgress: ({ done, total, id, ok, error }) => {
       const pct = 20 + Math.round((done / total) * 50);
       report(pct, ok ? `OK ${id} (${done}/${total})` : `SKIP ${id}: ${error}`);
     },
-  });
+  }));
+  const wasSkipped = () => gate.isSkipped || stageOut === SKIPPED;
 
-  if (failedRequired.length) {
-    throw new Error(
-      `Boot failed: ${failedRequired.join(', ')} — ${warnings.join(' | ')}`
-    );
+  const warnings = [];
+  let results = Object.create(null);
+  if (stageOut === SKIPPED) {
+    warnings.push('skip-load: assets');
+  } else {
+    ({ results, warnings } = stageOut);
+    if (stageOut.failedRequired.length) {
+      throw new Error(
+        `Boot failed: ${stageOut.failedRequired.join(', ')} — ${warnings.join(' | ')}`
+      );
+    }
   }
 
   const assets = Object.create(null);
@@ -106,8 +150,10 @@ export async function runBootPreload(onProgress, options = {}) {
     }
   }
 
-  report(72, 'Theme registry…');
-  await loadThemesManifest();
+  if (!wasSkipped()) {
+    report(72, 'Theme registry…');
+    await raceSkip(loadThemesManifest());
+  }
 
   report(82, 'Definition pack…');
   const packResult = await loadDefinitionPack({
@@ -117,8 +163,10 @@ export async function runBootPreload(onProgress, options = {}) {
     throw new Error(packResult.error || 'Definition pack failed to load');
   }
 
-  report(92, 'Sound pool…');
-  await warmSfxPool();
+  if (!wasSkipped()) {
+    report(92, 'Sound pool…');
+    await raceSkip(warmSfxPool());
+  }
 
   report(98, 'Finalizing boot…');
   await wait(16);
@@ -131,5 +179,6 @@ export async function runBootPreload(onProgress, options = {}) {
     warnings,
     bootedAt: Date.now(),
     themeArtDeferred: true,
+    skipped: wasSkipped(),
   };
 }
