@@ -10,7 +10,7 @@ import { GAME_PACK, getWeaponDef } from '../config.js';
 import { panCamera } from '../view/camera.js';
 import { tickNightBlend } from '../view/dayCycle.js';
 import { tickAmbience } from '../audio/sfx.js';
-import { hostIngestActions } from '../session/host.js';
+import { hostBuildSnapshot, hostIngestActions } from '../session/host.js';
 import {
   countItem,
   getActiveSlot,
@@ -33,6 +33,14 @@ import { formatAmmoHud } from '../combat/weapons.js';
  * The hub owns screen changes and the animation loop.
  */
 export function createPlaySession(hub) {
+  /** Live room connection (null when Alone / offline). */
+  function onlineConnection() {
+    const ui = hub.mainMenuUi;
+    if (!ui || typeof ui.getRoomConnection !== 'function') return null;
+    const conn = ui.getRoomConnection();
+    return conn && conn.online ? conn : null;
+  }
+
   function inventoryFingerprint(inv) {
     const { state } = hub;
     if (!inv) return '';
@@ -326,7 +334,21 @@ export function createPlaySession(hub) {
         }
       }
       updatePlaceGhost(match, polled.mouseWorld);
+      const conn = onlineConnection();
+      // Guest → Host: forward this frame's actions; Host applies them next tick.
+      if (conn && !conn.isHost && conn.socket && actions.length) {
+        conn.socket.send({ type: 'action', actions });
+      }
       const outcome = tickMatch(match, actions, polled.mouseWorld, dt);
+
+      // Host → clients: throttled snapshot of the authoritative state.
+      if (conn && conn.isHost && conn.socket && state.host && state.host.isHost) {
+        state._roomSnapAcc = (state._roomSnapAcc || 0) + dt;
+        if (state._roomSnapAcc >= 0.2) {
+          state._roomSnapAcc = 0;
+          conn.socket.send({ type: 'snapshot', snapshot: hostBuildSnapshot(match) });
+        }
+      }
 
       if (state.panels) {
         state.panels.consumePendingUi(match);

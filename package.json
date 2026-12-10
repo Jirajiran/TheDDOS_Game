@@ -1,0 +1,14 @@
+{
+  "name": "theddos-game",
+  "private": true,
+  "version": "1.0.0",
+  "type": "module",
+  "description": "TheDDOS — vanilla HTML/CSS/JS tactical game with a dependency-free Node server (static + REST + WebSocket).",
+  "scripts": {
+    "start": "node server/server.mjs",
+    "dev": "node server/server.mjs"
+  },
+  "engines": {
+    "node": ">=18"
+  }
+}

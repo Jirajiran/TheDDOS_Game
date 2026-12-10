@@ -10,9 +10,13 @@ import {
 } from './config.js';
 import { createCamera } from './view/camera.js';
 import {
+  attachOnlineRoom,
   createHostSession,
+  detachOnlineRoom,
   hostKickPlayer,
+  hostQueueRemoteActions,
   hostSetLocalName,
+  hostSyncServerRoster,
   tryJoinRoom,
 } from './session/host.js';
 import { createMatchEnd } from './app/matchEnd.js';
@@ -81,6 +85,11 @@ export function createApp(dom) {
     pendingTake: null,
     /** Hold-F unequip backpack accumulator (sec). */
     fHoldAcc: 0,
+    /** Live server room info (null = local/Alone). */
+    onlineRoom: null,
+    roomSocketStatus: 'idle',
+    lastRemoteSnapshot: null,
+    lastRemoteSnapshotAt: 0,
   };
 
   const {
@@ -336,6 +345,43 @@ export function createApp(dom) {
         if (saveFileInput) saveFileInput.click();
       },
       onAudioToggle: () => {},
+      onRoomState: (info) => {
+        state.onlineRoom = info || null;
+        if (info && info.online) {
+          attachOnlineRoom(state.host, {
+            roomCode: info.roomCode,
+            clientId: info.clientId,
+            isHost: info.isHost,
+          });
+          if (info.room) {
+            hostSyncServerRoster(state.host, info.room);
+            const mode = info.room.map && info.room.map.gameMode;
+            if (mode) {
+              state.host.gameMode = mode;
+              if (selMode) selMode.value = mode;
+            }
+            if (joinStubEl) {
+              joinStubEl.textContent = info.isHost
+                ? 'Hosting room ' + info.roomCode
+                : 'Joined room ' + info.roomCode;
+            }
+          }
+        } else {
+          detachOnlineRoom(state.host);
+        }
+        if (mainMenuUi) mainMenuUi.syncRoster();
+        hub.refreshLobbyUi();
+      },
+      onRemoteActions: (actions) => {
+        hostQueueRemoteActions(state.host, actions);
+      },
+      onSnapshot: (snapshot) => {
+        state.lastRemoteSnapshot = snapshot;
+        state.lastRemoteSnapshotAt = Date.now();
+      },
+      onSocketStatus: (status) => {
+        state.roomSocketStatus = status;
+      },
       onLink: async () => {
         if (state.loadingLocked) return;
         state.loadingLocked = true;
@@ -535,6 +581,10 @@ export function createApp(dom) {
       if (mainMenuUi && !mainMenuUi.isReady()) {
         hub.reportLoadProgress(98, 'Main menu…');
         await mainMenuUi.mountSvg();
+      }
+      if (mainMenuUi && mainMenuUi.isReady() && initialRoute.roomCode) {
+        // Shared link (#room=CODE): prefill the Room Code input.
+        mainMenuUi.setRoomCode(initialRoute.roomCode);
       }
       if (
         mainMenuUi &&

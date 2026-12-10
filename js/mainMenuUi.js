@@ -968,6 +968,18 @@ export function createMainMenuUi(opts) {
         state.audioMuted = muted;
         if (opts.onAudioToggle) opts.onAudioToggle(muted);
       },
+      onRoomState: (info) => {
+        if (typeof opts.onRoomState === 'function') opts.onRoomState(info);
+      },
+      onRemoteActions: (actions, from) => {
+        if (typeof opts.onRemoteActions === 'function') opts.onRemoteActions(actions, from);
+      },
+      onSnapshot: (snapshot) => {
+        if (typeof opts.onSnapshot === 'function') opts.onSnapshot(snapshot);
+      },
+      onSocketStatus: (status, detail) => {
+        if (typeof opts.onSocketStatus === 'function') opts.onSocketStatus(status, detail);
+      },
     });
     menuShell.mount();
     if (opts.nameInput && opts.nameInput.value) {
@@ -1200,6 +1212,15 @@ export function createMainMenuUi(opts) {
     getJoinText() {
       if (menuShell) return menuShell.getJoinText();
       return state.joinText;
+    },
+    getRoomConnection() {
+      if (menuShell && typeof menuShell.getRoomConnection === 'function') {
+        return menuShell.getRoomConnection();
+      }
+      return { roomCode: state.roomCode || '', online: false, isHost: true, room: null, socket: null };
+    },
+    isOnlineRoom() {
+      return !!(menuShell && menuShell.isOnlineRoom && menuShell.isOnlineRoom());
     },
     setRoomCode(code) {
       state.roomCode = String(code || '');

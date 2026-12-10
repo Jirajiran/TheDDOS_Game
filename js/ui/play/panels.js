@@ -23,8 +23,7 @@ import {
   EFFECT_IDS,
   SKILL_IDS,
 } from './constants.js';
-import { readSvgText } from '../../assets/readSvgText.js';
-import { pixelizeSvgIcons } from '../../view/artPool.js';
+import { pullSvgNodes } from '../svgMount.js';
 import {
   getItemDef,
   getWeaponDef,
@@ -38,6 +37,108 @@ import {
   getWeaponIconLayout,
 } from '../../view/weaponBtnArt.js';
 import { weaponArtSpec } from '../../view/cosmetics.js';
+
+/**
+ * Generated overlay children must never take part in slot measurement.
+ * Any node inside one of these groups is ignored by measureSlotBoxes().
+ */
+const GENERATED_LAYER_SELECTOR =
+  '[data-icon-overlay],[data-slot-select],[data-slot-worn],[data-take-icon],[data-take-stroke],[data-press],[data-slot-geometry]';
+
+function readRectBox(rect) {
+  const w = parseFloat(rect.getAttribute('width') || '0');
+  const h = parseFloat(rect.getAttribute('height') || '0');
+  if (!(w > 0) || !(h > 0)) return null;
+  const t = rect.getAttribute('transform');
+  if (t) {
+    // Transformed rects can only be measured reliably in the rendered tree.
+    try {
+      const bb = rect.getBBox();
+      if (bb && bb.width > 0 && bb.height > 0) {
+        return { x: bb.x, y: bb.y, w: bb.width, h: bb.height };
+      }
+    } catch (_) {
+      /* hidden / detached — fall through to authored attributes */
+    }
+  }
+  const x = parseFloat(rect.getAttribute('x') || '0');
+  const y = parseFloat(rect.getAttribute('y') || '0');
+  return { x, y, w, h };
+}
+
+/**
+ * Measure the real slot frame in the panel's local coordinate space.
+ * Slots are authored at absolute SVG coordinates (not centred on 0,0), so
+ * icons/frames/clips must be placed using the measured inner/outer rects.
+ *
+ * @param {SVGGraphicsElement|null} panel slot group (e.g. #Panel_item_1)
+ * @returns {{inner:{cx:number,cy:number,w:number,h:number}|null,
+ *            outer:{cx:number,cy:number,w:number,h:number}|null}}
+ */
+export function measureSlotBoxes(panel) {
+  const empty = { inner: null, outer: null };
+  if (!panel || !panel.querySelectorAll) return empty;
+  const rects = [];
+  const all = panel.querySelectorAll('rect');
+  for (let i = 0; i < all.length; i++) {
+    const rect = all[i];
+    if (rect.closest && rect.closest(GENERATED_LAYER_SELECTOR)) continue;
+    const box = readRectBox(rect);
+    if (!box || box.w < 6 || box.h < 6) continue;
+    rects.push(box);
+  }
+  if (!rects.length) {
+    // Fallback: bbox of the panel, ignoring generated layers if hidden.
+    try {
+      const saved = [];
+      const gen = panel.querySelectorAll(GENERATED_LAYER_SELECTOR);
+      for (let i = 0; i < gen.length; i++) {
+        saved.push([gen[i], gen[i].getAttribute('display')]);
+        gen[i].setAttribute('display', 'none');
+      }
+      const bb = panel.getBBox();
+      for (let i = 0; i < saved.length; i++) {
+        const el = saved[i][0];
+        if (saved[i][1] == null) el.removeAttribute('display');
+        else el.setAttribute('display', saved[i][1]);
+      }
+      if (bb && bb.width > 0 && bb.height > 0) {
+        const box = { cx: bb.x + bb.width / 2, cy: bb.y + bb.height / 2, w: bb.width, h: bb.height };
+        return { inner: box, outer: box };
+      }
+    } catch (_) {
+      /* ignore */
+    }
+    return empty;
+  }
+
+  // Outer = the biggest authored rect; inner = the smallest rect that is
+  // still a sensible content window (the dark inset body of the slot).
+  let outer = rects[0];
+  let outerArea = outer.w * outer.h;
+  for (let i = 1; i < rects.length; i++) {
+    const a = rects[i].w * rects[i].h;
+    if (a > outerArea) {
+      outer = rects[i];
+      outerArea = a;
+    }
+  }
+  let inner = outer;
+  let innerArea = outerArea;
+  for (let i = 0; i < rects.length; i++) {
+    const r = rects[i];
+    const a = r.w * r.h;
+    if (a < outerArea * 0.2) continue;
+    if (r.w > outer.w * 0.92 || r.h > outer.h * 0.92) continue;
+    if (a < innerArea) {
+      inner = r;
+      innerArea = a;
+    }
+  }
+
+  const toCenter = (b) => ({ cx: b.x + b.w / 2, cy: b.y + b.h / 2, w: b.w, h: b.h });
+  return { inner: toCenter(inner), outer: toCenter(outer) };
+}
 
 function resolveSlotIconId(weaponOrItemId) {
   if (!weaponOrItemId) return '';
@@ -174,10 +275,22 @@ export function installPlayPanels(api) {
     for (let i = 0; i < kids.length; i++) kids[i].removeAttribute('id');
   }
   
+  /** Direct child of `panel` that contains `node` (or null). */
+  function directChildUnder(panel, node) {
+    let cur = node;
+    while (cur && cur.parentNode && cur.parentNode !== panel) cur = cur.parentNode;
+    return cur && cur.parentNode === panel ? cur : null;
+  }
+
   api.ensureIconOverlay = function ensureIconOverlay(panel, color, show, iconSize, hitPad, imageHref, iconLayout) {
     if (!panel) return;
+    const geo = measureSlotBoxes(panel);
+    // Content sits in the measured inner slot body; fall back to 0,0 only if
+    // the panel has no authored rect at all.
+    const box = geo.inner || { cx: 0, cy: 0, w: iconSize > 0 ? iconSize : SLOT_ICON, h: iconSize > 0 ? iconSize : SLOT_ICON };
     const size = iconSize > 0 ? iconSize : SLOT_ICON;
-    const half = size / 2;
+    const maxSize = Math.max(4, Math.min(box.w - 4, box.h - 4));
+    const padRectSize = Math.min(size, maxSize);
     let g = panel.querySelector('[data-icon-overlay]');
     if (!g) {
       g = document.createElementNS(SVG_NS, 'g');
@@ -194,20 +307,11 @@ export function installPlayPanels(api) {
       image.setAttribute('image-rendering', 'pixelated');
       image.style.imageRendering = 'pixelated';
       g.appendChild(image);
-      // Under number/mask layers so digits stay readable
+      // Paint above the slot frame but below number/mask layers.
       const numHost = api.findNumberHost(panel);
-      const numAnc =
-        numHost &&
-        (numHost.closest('[id^="NumberItem"]') ||
-          numHost.closest('g[mask]') ||
-          numHost);
-      if (numAnc && numAnc.parentNode === panel) {
-        panel.insertBefore(g, numAnc);
-      } else if (panel.firstChild) {
-        panel.insertBefore(g, panel.firstChild);
-      } else {
-        panel.appendChild(g);
-      }
+      const numAnc = numHost && directChildUnder(panel, numHost);
+      if (numAnc) panel.insertBefore(g, numAnc);
+      else panel.appendChild(g);
     }
     const rect = g.querySelector('rect');
     let image = g.querySelector('[data-icon-image]');
@@ -220,20 +324,25 @@ export function installPlayPanels(api) {
       g.appendChild(image);
     }
     if (rect) {
-      rect.setAttribute('x', String(-half));
-      rect.setAttribute('y', String(-half));
-      rect.setAttribute('width', String(size));
-      rect.setAttribute('height', String(size));
+      rect.setAttribute('x', String(box.cx - padRectSize / 2));
+      rect.setAttribute('y', String(box.cy - padRectSize / 2));
+      rect.setAttribute('width', String(padRectSize));
+      rect.setAttribute('height', String(padRectSize));
       rect.setAttribute('fill', imageHref ? 'none' : color || '#4a5a6a');
       rect.setAttribute('stroke', imageHref ? 'none' : '#101820');
       rect.setAttribute('pointer-events', imageHref ? 'none' : 'auto');
     }
     if (image) {
-      const box = imageHref && iconLayout && iconLayout.w > 0 ? iconLayout : null;
-      const iw = box ? box.w : size;
-      const ih = box ? box.h : size;
-      image.setAttribute('x', String(-iw / 2));
-      image.setAttribute('y', String(-ih / 2));
+      let iw = padRectSize;
+      let ih = padRectSize;
+      if (imageHref && iconLayout && iconLayout.w > 0 && iconLayout.h > 0) {
+        // Fit the authored icon box inside the slot body without distortion.
+        const fit = Math.min(maxSize / iconLayout.w, maxSize / iconLayout.h);
+        iw = iconLayout.w * fit;
+        ih = iconLayout.h * fit;
+      }
+      image.setAttribute('x', String(box.cx - iw / 2));
+      image.setAttribute('y', String(box.cy - ih / 2));
       image.setAttribute('width', String(iw));
       image.setAttribute('height', String(ih));
       if (imageHref) {
@@ -263,10 +372,9 @@ export function installPlayPanels(api) {
         }
         const clipRect = clip.querySelector('rect');
         if (clipRect) {
-          const clipSize = Math.max(0, size - 4);
-          const clipHalf = clipSize / 2;
-          clipRect.setAttribute('x', String(-clipHalf));
-          clipRect.setAttribute('y', String(-clipHalf));
+          const clipSize = Math.max(0, maxSize);
+          clipRect.setAttribute('x', String(box.cx - clipSize / 2));
+          clipRect.setAttribute('y', String(box.cy - clipSize / 2));
           clipRect.setAttribute('width', String(clipSize));
           clipRect.setAttribute('height', String(clipSize));
           g.setAttribute('clip-path', `url(#${clipId})`);
@@ -280,71 +388,70 @@ export function installPlayPanels(api) {
   api.ensureSelectFrame = function ensureSelectFrame(panel, selected) {
     if (!panel) return;
     panel.style.outline = 'none';
+    const geo = measureSlotBoxes(panel);
+    const box = geo.outer || { cx: 0, cy: 0, w: SLOT_BODY, h: SLOT_BODY };
     let g = panel.querySelector('[data-slot-select]');
     if (!g) {
       g = document.createElementNS(SVG_NS, 'g');
       g.setAttribute('data-slot-select', '1');
       g.setAttribute('pointer-events', 'none');
       const rect = document.createElementNS(SVG_NS, 'rect');
-      const half = SLOT_BODY / 2;
-      rect.setAttribute('x', String(-half));
-      rect.setAttribute('y', String(-half));
-      rect.setAttribute('width', String(SLOT_BODY));
-      rect.setAttribute('height', String(SLOT_BODY));
       rect.setAttribute('fill', 'none');
       rect.setAttribute('stroke', '#FF2F14');
       rect.setAttribute('stroke-width', '3');
       g.appendChild(rect);
       const bar = document.createElementNS(SVG_NS, 'rect');
       bar.setAttribute('data-slot-accent', '1');
-      bar.setAttribute('x', String(-half));
-      bar.setAttribute('y', String(half - 4));
-      bar.setAttribute('width', String(SLOT_BODY));
-      bar.setAttribute('height', '4');
       bar.setAttribute('fill', '#FF2F14');
       g.appendChild(bar);
       panel.appendChild(g);
-    } else {
-      const rect = g.querySelector('rect:not([data-slot-accent])');
-      if (rect) {
-        rect.setAttribute('stroke', '#FF2F14');
-        rect.setAttribute('stroke-width', '3');
-      }
-      let bar = g.querySelector('[data-slot-accent]');
-      if (!bar) {
-        const half = SLOT_BODY / 2;
-        bar = document.createElementNS(SVG_NS, 'rect');
-        bar.setAttribute('data-slot-accent', '1');
-        bar.setAttribute('x', String(-half));
-        bar.setAttribute('y', String(half - 4));
-        bar.setAttribute('width', String(SLOT_BODY));
-        bar.setAttribute('height', '4');
-        bar.setAttribute('fill', '#FF2F14');
-        g.appendChild(bar);
-      }
     }
+    const rect = g.querySelector('rect:not([data-slot-accent])');
+    if (rect) {
+      rect.setAttribute('x', String(box.cx - box.w / 2));
+      rect.setAttribute('y', String(box.cy - box.h / 2));
+      rect.setAttribute('width', String(box.w));
+      rect.setAttribute('height', String(box.h));
+      rect.setAttribute('stroke', '#FF2F14');
+      rect.setAttribute('stroke-width', '3');
+    }
+    let bar = g.querySelector('[data-slot-accent]');
+    if (!bar) {
+      bar = document.createElementNS(SVG_NS, 'rect');
+      bar.setAttribute('data-slot-accent', '1');
+      bar.setAttribute('fill', '#FF2F14');
+      g.appendChild(bar);
+    }
+    bar.setAttribute('x', String(box.cx - box.w / 2));
+    bar.setAttribute('y', String(box.cy + box.h / 2 - 4));
+    bar.setAttribute('width', String(box.w));
+    bar.setAttribute('height', '4');
     api.setVisible(g, !!selected);
   }
 
   api.ensureWornFill = function ensureWornFill(panel, worn) {
     if (!panel) return;
+    const geo = measureSlotBoxes(panel);
+    const box = geo.outer || { cx: 0, cy: 0, w: SLOT_BODY, h: SLOT_BODY };
     let g = panel.querySelector('[data-slot-worn]');
     if (!g) {
       g = document.createElementNS(SVG_NS, 'g');
       g.setAttribute('data-slot-worn', '1');
       g.setAttribute('pointer-events', 'none');
       const rect = document.createElementNS(SVG_NS, 'rect');
-      const half = SLOT_BODY / 2;
-      rect.setAttribute('x', String(-half));
-      rect.setAttribute('y', String(-half));
-      rect.setAttribute('width', String(SLOT_BODY));
-      rect.setAttribute('height', String(SLOT_BODY));
       rect.setAttribute('fill', 'rgba(255, 214, 64, 0.45)');
       rect.setAttribute('stroke', 'none');
       g.appendChild(rect);
       const frame = panel.querySelector('[data-slot-select]');
       if (frame) panel.insertBefore(g, frame);
       else panel.appendChild(g);
+    }
+    const rect = g.querySelector('rect');
+    if (rect) {
+      rect.setAttribute('x', String(box.cx - box.w / 2));
+      rect.setAttribute('y', String(box.cy - box.h / 2));
+      rect.setAttribute('width', String(box.w));
+      rect.setAttribute('height', String(box.h));
     }
     api.setVisible(g, !!worn);
   }
@@ -362,17 +469,11 @@ export function installPlayPanels(api) {
     if (api.state._btnArtReady || !api.state.svgRoot) return;
     api.state._btnArtReady = true;
     try {
-      const res = await fetch(`${BTN_SVG_URL}?v=20261021b`);
-      if (!res.ok) {
-        console.warn(`[playPanels] SVG request failed (${res.status})`);
-        return;
-      }
-      const doc = new DOMParser().parseFromString(
-        await pixelizeSvgIcons(await readSvgText(res, BTN_SVG_URL), BTN_SVG_URL),
-        'image/svg+xml'
-      );
       const defs = api.ensureDefs();
       if (!defs) return;
+      // Central pull-mount binder keeps the referenced defs (fills/strokes)
+      // attached to every pulled fragment. Namespace stays off here because
+      // the HUD art and generated <use> nodes reference these ids globally.
       const needIds = [
         'Ui_Btn_Color_2_2_Layer0_0_FILL',
         'Ui_Btn_Color_2_2_Layer0_0_1_STROKES',
@@ -380,40 +481,37 @@ export function installPlayPanels(api) {
         'Ui_Btn_Color_2_3_Layer0_0_1_STROKES',
         'Ui_IconUi_3_Layer1_0_FILL',
       ];
-      for (let i = 0; i < needIds.length; i++) {
-        const id = needIds[i];
-        if (api.$(id)) continue;
-        const src = doc.getElementById(id);
-        if (!src) continue;
-        const clone = src.cloneNode(true);
-        clone.setAttribute('id', id);
-        defs.appendChild(clone);
+      const missing = needIds.filter((id) => !api.$(id) && !defs.querySelector(`[id="${id}"]`));
+      if (missing.length) {
+        await pullSvgNodes(`${BTN_SVG_URL}?v=20261021b`, missing, {
+          namespace: false,
+          defsContainer: defs,
+        });
       }
-      const onPress = doc.getElementById('Btn_Press_onPress');
+      const [onPress, pressTrue, iconClose] = await pullSvgNodes(
+        `${BTN_SVG_URL}?v=20261021b`,
+        ['Btn_Press_onPress', 'Btn_Press_True', 'Icon_Audio_Close'],
+        { namespace: false, defsContainer: defs }
+      );
       if (onPress && !api.state.pressOnTpl) {
-        const tpl = onPress.cloneNode(true);
-        api.stripIds(tpl);
-        tpl.setAttribute('id', 'Tpl_Btn_Press_onPress');
-        tpl.setAttribute('data-press-tpl', '1');
-        defs.appendChild(tpl);
-        api.state.pressOnTpl = tpl;
+        api.stripIds(onPress);
+        onPress.setAttribute('id', 'Tpl_Btn_Press_onPress');
+        onPress.setAttribute('data-press-tpl', '1');
+        defs.appendChild(onPress);
+        api.state.pressOnTpl = onPress;
       }
-      const pressTrue = doc.getElementById('Btn_Press_True');
       if (pressTrue && !api.state.pressTrueTpl) {
-        const tpl = pressTrue.cloneNode(true);
-        api.stripIds(tpl);
-        tpl.setAttribute('id', 'Tpl_Btn_Press_True');
-        tpl.setAttribute('data-press-tpl', 'true');
-        defs.appendChild(tpl);
-        api.state.pressTrueTpl = tpl;
+        api.stripIds(pressTrue);
+        pressTrue.setAttribute('id', 'Tpl_Btn_Press_True');
+        pressTrue.setAttribute('data-press-tpl', 'true');
+        defs.appendChild(pressTrue);
+        api.state.pressTrueTpl = pressTrue;
       }
-      const iconClose = doc.getElementById('Icon_Audio_Close');
       if (iconClose) {
-        const tpl = iconClose.cloneNode(true);
-        api.stripIds(tpl);
-        tpl.setAttribute('id', 'Tpl_Icon_Audio_Close');
-        defs.appendChild(tpl);
-        api.state.iconAudioCloseTpl = tpl;
+        api.stripIds(iconClose);
+        iconClose.setAttribute('id', 'Tpl_Icon_Audio_Close');
+        defs.appendChild(iconClose);
+        api.state.iconAudioCloseTpl = iconClose;
       }
       api.dressTakeButtons();
     } catch (error) {
@@ -591,15 +689,18 @@ export function installPlayPanels(api) {
         btn.appendChild(clone);
       }
     } else if (RESOURCE_COLORS[icon] && !btn.querySelector('[data-take-icon]')) {
+      const geo = measureSlotBoxes(btn);
+      const box = geo.inner || geo.outer || { cx: 0, cy: 0, w: 32, h: 32 };
+      const side = Math.max(12, Math.min(32, box.w - 6, box.h - 6));
       const g = document.createElementNS(SVG_NS, 'g');
       g.setAttribute('data-take-icon', icon);
       g.setAttribute('pointer-events', 'none');
       g.style.pointerEvents = 'none';
       const rect = document.createElementNS(SVG_NS, 'rect');
-      rect.setAttribute('x', '-16');
-      rect.setAttribute('y', '-18');
-      rect.setAttribute('width', '32');
-      rect.setAttribute('height', '32');
+      rect.setAttribute('x', String(box.cx - side / 2));
+      rect.setAttribute('y', String(box.cy - side / 2));
+      rect.setAttribute('width', String(side));
+      rect.setAttribute('height', String(side));
       rect.setAttribute('rx', '4');
       rect.setAttribute('fill', RESOURCE_COLORS[icon]);
       rect.setAttribute('stroke', '#101820');

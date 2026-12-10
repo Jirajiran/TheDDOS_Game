@@ -18,10 +18,17 @@ export function createHostSession(options = {}) {
     /** true = this machine is authoritative sim */
     isHost: true,
     /**
-     * LOCAL = single machine.
-     * HASHING = future Peer/WebRTC to Host by room code (nearby who know the code).
+     * LOCAL = single machine (Alone / offline fallback).
+     * WS = room over server/server.mjs (Host Authority: host sims, clients send
+     * actions, host broadcasts snapshots).
      */
-    netTransport: 'LOCAL',
+    netTransport: options.netTransport || 'LOCAL',
+    /** Client id used to address this tab on the room socket. */
+    clientId: options.clientId || '',
+    /** True when acting as a connected guest of someone else's Host. */
+    isGuest: !!options.isGuest,
+    /** Remote actions received from clients, drained by hostIngestActions. */
+    remoteActions: [],
     roomCode,
     gameMode: mode,
     maxPlayers: 7,
@@ -118,9 +125,82 @@ export function hostKickPlayer(session, slot) {
  * Future: ingest remote Action list into Host queue.
  * V1: identity — returns local actions unchanged.
  */
-export function hostIngestActions(session, localActions, _remoteActions) {
+export function hostIngestActions(session, localActions, remoteActions) {
   if (!session || !session.isHost) return localActions || [];
-  return localActions || [];
+  let remote = remoteActions;
+  if (remote == null && Array.isArray(session.remoteActions) && session.remoteActions.length) {
+    remote = session.remoteActions.splice(0, session.remoteActions.length);
+  }
+  if (!remote || !remote.length) return localActions || [];
+  return (localActions || []).concat(remote);
+}
+
+/** Queue Actions received from a client (WS) for the next Host tick. */
+export function hostQueueRemoteActions(session, actions) {
+  if (!session || !session.isHost) return 0;
+  if (!Array.isArray(session.remoteActions)) session.remoteActions = [];
+  if (!Array.isArray(actions) || !actions.length) return session.remoteActions.length;
+  for (let i = 0; i < actions.length; i++) {
+    if (actions[i] && typeof actions[i] === 'object') session.remoteActions.push(actions[i]);
+  }
+  // Bound the queue so a spamming client cannot grow it forever.
+  if (session.remoteActions.length > 256) {
+    session.remoteActions.splice(0, session.remoteActions.length - 256);
+  }
+  return session.remoteActions.length;
+}
+
+/**
+ * Attach a live server room to the host session.
+ * Host → authoritative sim; Guest → local preview sim that forwards actions.
+ */
+export function attachOnlineRoom(session, info = {}) {
+  if (!session) return null;
+  session.netTransport = 'WS';
+  session.roomCode = normalizeRoomCode(info.roomCode || session.roomCode);
+  session.clientId = String(info.clientId || '');
+  session.isHost = info.isHost !== false;
+  session.isGuest = info.isHost === false;
+  if (!Array.isArray(session.remoteActions)) session.remoteActions = [];
+  return session;
+}
+
+export function detachOnlineRoom(session) {
+  if (!session) return;
+  session.netTransport = 'LOCAL';
+  session.isHost = true;
+  session.isGuest = false;
+  session.clientId = '';
+  session.remoteActions = [];
+}
+
+/** Replace the host roster from a server room payload (players[] with names). */
+export function hostSyncServerRoster(session, room) {
+  if (!session || !room || !Array.isArray(room.players)) return session;
+  const localName = session.players && session.players[0] ? session.players[0].name : 'Player';
+  session.roomCode = normalizeRoomCode(room.code || session.roomCode);
+  session.players = room.players.map((p, i) => ({
+    slot: i,
+    name: p.name || `Guest ${i + 1}`,
+    isLocal: !!p.isHost,
+    isHost: !!p.isHost,
+    clientId: p.id || '',
+    ready: !!p.ready,
+    connected: p.connected !== false,
+    isSelf: p.id === session.clientId,
+  }));
+  if (!session.players.length) {
+    session.players = [
+      {
+        slot: 0,
+        name: localName || 'Player',
+        isLocal: true,
+        isHost: session.isHost,
+        connected: true,
+      },
+    ];
+  }
+  return session;
 }
 
 /**
@@ -129,12 +209,20 @@ export function hostIngestActions(session, localActions, _remoteActions) {
  */
 export function hostBuildSnapshot(match) {
   if (!match) return null;
+  const player = match.pools && match.pools.units && match.playerUnitId >= 0
+    ? match.pools.units[match.playerUnitId]
+    : null;
   return {
+    roomCode: match.host ? match.host.roomCode : '',
     waveIndex: match.waveIndex,
     phase: match.phase,
     baseHp: match.base && match.base.alive ? match.base.hp : 0,
     enemiesAlive: match.enemiesAlive,
     outcome: match.outcome,
+    simTime: match.simTime != null ? match.simTime : match.time || 0,
+    player: player
+      ? { x: player.x, y: player.y, hp: player.hp, maxHp: player.maxHp }
+      : null,
   };
 }
 
@@ -163,6 +251,14 @@ export function tryJoinRoom(session, code, joinerName) {
     return {
       ok: false,
       message: 'Wrong code — ask the Host for their Hashing code',
+    };
+  }
+
+  // WS transport: real join is performed by the menu shell through REST + WS.
+  if (session.netTransport === 'WS') {
+    return {
+      ok: false,
+      message: `Online room ${session.roomCode} — use JOIN ROOM to join by code.`,
     };
   }
 

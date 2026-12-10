@@ -7,25 +7,66 @@ import {
   exportMatchSnapshotFile,
   importSnapshotIntoAutosave,
   parseSnapshotFileText,
+  serializeMatchSnapshot,
   writeAutosave,
 } from '../session/memento.js';
+import { apiLoadSave, apiSaveSnapshot, isOfflineError } from '../net/apiClient.js';
+
+const SERVER_SAVE_EVERY_SEC = 30;
 
 export function createSaveFlow(hub) {
   const { state } = hub;
+
+  function saveId() {
+    const code = state.onlineRoom && state.onlineRoom.roomCode;
+    return code ? 'room_' + code : 'local_alone';
+  }
+
+  function pushServerSave() {
+    if (!FEATURE_SNAPSHOT || !state.match) return;
+    const snapshot = serializeMatchSnapshot(state.match);
+    if (!snapshot) return;
+    apiSaveSnapshot(snapshot, saveId()).catch((err) => {
+      if (!isOfflineError(err)) console.warn('[save] server save failed', err.message);
+    });
+  }
 
   function tryAutosave(force) {
     if (!FEATURE_SNAPSHOT) return false;
     if (state.appState !== AppState.PLAYING || !state.match) return false;
     if (!force && state.autosaveAcc < AUTOSAVE_INTERVAL_SEC) return false;
     const ok = writeAutosave(state.match);
-    if (ok) state.autosaveAcc = 0;
+    if (ok) {
+      state.autosaveAcc = 0;
+      state.serverSaveAcc = (state.serverSaveAcc || 0) + AUTOSAVE_INTERVAL_SEC;
+      if (force || state.serverSaveAcc >= SERVER_SAVE_EVERY_SEC) {
+        state.serverSaveAcc = 0;
+        pushServerSave();
+      }
+    }
     return ok;
+  }
+
+  /** Load a server-side save into local autosave (offline shell keeps working). */
+  async function restoreServerSave(id) {
+    try {
+      const save = await apiLoadSave(id || saveId());
+      const snapshot = save && (save.snapshot || save);
+      if (!snapshot) return false;
+      importSnapshotIntoAutosave(snapshot);
+      hub.refreshLobbyUi();
+      return true;
+    } catch (err) {
+      if (!isOfflineError(err)) console.warn('[save] server load failed', err.message);
+      return false;
+    }
   }
 
   function manualExportSave() {
     if (!FEATURE_SNAPSHOT) return;
     if (state.appState !== AppState.PLAYING || !state.match) return;
     exportMatchSnapshotFile(state.match);
+    pushServerSave();
   }
 
   function applyImportedSaveFile(file) {
@@ -107,5 +148,5 @@ export function createSaveFlow(hub) {
     });
   }
 
-  return { tryAutosave, bind };
+  return { tryAutosave, bind, restoreServerSave, pushServerSave };
 }

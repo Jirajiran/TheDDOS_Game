@@ -1,264 +1,660 @@
-<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" viewBox="0 0 1280 720" width="1280" height="720">
-  <!-- Keep runtime-facing IDs stable; edit the shapes and styles in this file. -->
-  <defs>
-    <style>
-      .panel { fill: #101820; stroke: #52718b; stroke-width: 3; }
-      .panel-soft { fill: #172633; stroke: #354d60; stroke-width: 2; }
-      .slot { fill: #192936; stroke: #52718b; stroke-width: 3; }
-      .slot-inner { fill: #0d151c; stroke: #293d4d; stroke-width: 2; }
-      .button { fill: #1c2a35; stroke: #6587a2; stroke-width: 2; }
-      .accent { fill: #ff563f; }
-      .text { fill: #e7edf1; font-family: monospace; font-size: 15px; }
-      .text-small { fill: #aebdc8; font-family: monospace; font-size: 11px; }
-      .text-large { fill: #f0f3f5; font-family: monospace; font-size: 22px; font-weight: bold; }
-    </style>
-    <g id="HudSlot">
-      <rect class="slot" x="-36" y="-36" width="72" height="72"/>
-      <rect class="slot-inner" x="-29" y="-29" width="58" height="58"/>
-    </g>
-    <g id="HudButton">
-      <rect class="button" x="-20" y="-18" width="40" height="36"/>
-    </g>
-    <g id="Ui_Btn_Color_2_Layer1_0_FILL">
-      <rect class="button" x="-22" y="-22" width="44" height="44"/>
-    </g>
-    <g id="Ui_Btn_Color_6_Layer1_0_FILL">
-      <rect fill="#31513b" stroke="#90d5a0" stroke-width="2" x="-22" y="-22" width="44" height="44"/>
-    </g>
-    <g id="Ui_Btn_Color_2_0_Layer0_0_FILL">
-      <rect class="button" x="-20" y="-18" width="40" height="36"/>
-    </g>
-    <g id="Icon_Setting"/>
-    <g id="Icon_Audio"/>
-    <g id="Icon_Exit"/>
-    <g id="Icon_Exit_FL"/>
-    <g id="Icon_Exit_FL_FL"/>
-    <g id="Icon_Hammer_Craft"/>
-    <g id="Icon_Weapon"/>
-    <g id="Icon_Block"/>
-    <g id="Icon_Turrent"/>
-    <g id="Icon_Ammo"/>
-    <g id="Icon_Gen"/>
-    <g id="Icon_Other"/>
-    <g id="Icon_Hanmmer"/>
-    <g id="Icon_Interactive"/>
-  </defs>
-
-  <g id="Layout_GamePlay" transform="matrix(1 0 0 1 640 360)">
-    <g id="Anchor_Right_Top" transform="matrix(1 0 0 1 -640 -359.75)">
-      <g id="Btn_Setting" transform="translate(34.65 33.85)">
-        <use href="#HudButton" xlink:href="#HudButton"/>
-        <g transform="scale(.72)"><use href="#Icon_Setting" xlink:href="#Icon_Setting"/></g>
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="1280" height="720" viewBox="0 0 1280 720">
+  <title>PlayerUIGamePlay_HUD.svg</title>
+  <g id="Layout_GamePlay">
+    <g id="Anchor_Right_Top">
+      <g id="Btn_Setting">
+        <rect x="14.65" y="16.1" width="40" height="36" fill="#1c2a35" stroke="#6587a2" stroke-width="2"/>
       </g>
-      <g id="Btn_Audio" transform="translate(84.65 33.85)">
-        <use href="#HudButton" xlink:href="#HudButton"/>
-        <g transform="scale(.72)"><use href="#Icon_Audio" xlink:href="#Icon_Audio"/></g>
+      <g id="Btn_Audio">
+        <rect x="64.65" y="16.1" width="40" height="36" fill="#1c2a35" stroke="#6587a2" stroke-width="2"/>
       </g>
-      <g id="Btn_Panel_objective" transform="translate(134.65 33.85)">
-        <use href="#HudButton" xlink:href="#HudButton"/>
-        <text class="text-small" text-anchor="middle" y="4">OBJ</text>
+      <g id="Btn_Panel_objective">
+        <rect x="114.65" y="16.1" width="40" height="36" fill="#1c2a35" stroke="#6587a2" stroke-width="2"/>
+        <text transform="matrix(1 0 0 1 134.65 38.1)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="11" fill="#aebdc8" text-anchor="middle"><tspan x="0" y="0">OBJ</tspan></text>
       </g>
-      <g id="Panel_objective" transform="translate(230 38)">
-        <rect class="panel-soft" x="0" y="0" width="210" height="86"/>
-        <text class="text-small" x="12" y="20">OBJECTIVE</text>
-        <g id="ObjectiveDetail" transform="translate(10 28)">
-          <rect x="0" y="0" width="190" height="50" fill="none" stroke="none"/>
-          <text class="text"><tspan x="4" y="18">Do not lose your</tspan><tspan x="4" y="39">Base Hp 0/0</tspan></text>
+      <g id="Panel_objective">
+        <rect class="panel-soft" x="163.7" y="13.222" width="210" height="86" fill="#172633" stroke="#354d60" stroke-width="2"/>
+        <text transform="matrix(1 0 0 1 175.7 33.222)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="11" fill="#aebdc8"><tspan x="0" y="0">OBJECTIVE</tspan></text>
+        <g id="ObjectiveDetail">
+          <text transform="matrix(1 0 0 1 177.7 59.222)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1"><tspan x="0" y="0">Do not lose your</tspan><tspan x="0" y="21">Base Hp 0/0</tspan></text>
         </g>
       </g>
     </g>
-
-    <g id="Anchor_Center_Top" transform="matrix(1 0 0 1 0 -357.65)">
-      <g id="Load_Day" transform="matrix(1 0 0 1 .1 31.3)">
-        <rect x="-181.45" y="-18.35" width="361.5" height="35.9" fill="#172633" stroke="#52718b" stroke-width="3"/>
-        <rect x="-176" y="-13" width="351" height="25" fill="#55008c"/>
+    <g id="Anchor_Center_Top">
+      <g id="Load_Day">
+        <rect x="458.65" y="15.3" width="361.5" height="35.9" fill="#172633" stroke="#52718b" stroke-width="3"/>
+        <rect x="464.1" y="20.65" width="351" height="25" fill="#55008c"/>
       </g>
       <g id="Panel_Day">
         <g id="NumberTime">
-          <text class="text-large" text-anchor="middle">
-            <tspan x="0" y="45">12:00 AM</tspan>
-          </text>
-        </g>
-        <g opacity="0">
-          <text><tspan id="SceTime" x="0" y="0"></tspan></text>
-          <text><tspan id="SceTime_FL" x="0" y="0"></tspan></text>
-          <text><tspan id="SceTime_FL_FL" x="0" y="0"></tspan></text>
-          <text><tspan id="SceTime_FL_FL_FL" x="0" y="0"></tspan></text>
+          <text transform="matrix(1 0 0 1 640 47.35)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="22" font-weight="bold" fill="#f0f3f5" text-anchor="middle"><tspan x="0" y="0">12:00 AM</tspan></text>
         </g>
       </g>
     </g>
-
-    <g id="Anchor_Top_Left" transform="matrix(1 0 0 1 640 -359.75)">
-      <g transform="translate(-92 10)">
-        <rect class="panel-soft" x="0" y="0" width="80" height="42"/>
+    <g id="Anchor_Top_Left">
+      <g>
+        <rect class="panel-soft" x="1188" y="10.25" width="80" height="42" fill="#172633" stroke="#354d60" stroke-width="2"/>
         <g id="Number_Wave">
-          <text class="text-large" text-anchor="middle"><tspan x="40" y="28">0</tspan></text>
+          <text transform="matrix(1 0 0 1 1228 38.25)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="22" font-weight="bold" fill="#f0f3f5" text-anchor="middle"><tspan x="0" y="0">0</tspan></text>
         </g>
       </g>
     </g>
-
-    <g id="Anchor_Center_Bottom" transform="matrix(1 0 0 1 0 358)">
-      <g id="Effect_Show_1" transform="translate(-120 -122.4)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemEffect1"><text class="text-small" text-anchor="middle"><tspan x="0" y="4"></tspan></text></g></g>
-      <g id="Effect_Show_2" transform="translate(-40 -122.4)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemEffect2"><text class="text-small" text-anchor="middle"><tspan x="0" y="4"></tspan></text></g></g>
-      <g id="Effect_Show_3" transform="translate(40 -122.4)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemEffect3"><text class="text-small" text-anchor="middle"><tspan x="0" y="4"></tspan></text></g></g>
-      <g id="Effect_Show_4" transform="translate(120 -122.4)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemEffect4"><text class="text-small" text-anchor="middle"><tspan x="0" y="4"></tspan></text></g></g>
-      <g id="Panel_item_1" transform="translate(-200 -48.4)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItem"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-      <g id="Panel_item_2" transform="translate(-120 -48.4)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItem_FL"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-      <g id="Panel_item_3" transform="translate(-40 -48.4)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItem_FL_FL"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-      <g id="Panel_item_4" transform="translate(40 -48.4)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItem_FL_FL_FL"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-      <g id="Panel_item_5" transform="translate(120 -48.4)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItem_FL_FL_FL_FL"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-      <g id="Panel_item_6" transform="translate(200 -48.4)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItem_FL_FL_FL_FL_FL"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-    </g>
-
-    <g id="Anchor_Left_Bottom" transform="matrix(1 0 0 1 -641.3 360)">
-      <g id="Hp_Bg" transform="translate(130.3 -25.2)">
-        <rect x="-110" y="-12" width="220" height="24" fill="#172633" stroke="#52718b" stroke-width="3"/>
-        <rect x="-104" y="-6" width="208" height="12" fill="#263a49"/>
+    <g id="Anchor_Center_Bottom">
+      <g id="Effect_Show_1">
+        <g>
+          <rect x="484" y="559.6" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+          <rect x="491" y="566.6" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+        </g>
       </g>
-      <g id="Hp_Fill" transform="matrix(1 0 0 1 130.3 -25.2)">
-        <rect x="-100" y="-7" width="200" height="14" fill="#79ff92"/>
+      <g id="Effect_Show_2">
+        <g>
+          <rect x="564" y="559.6" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+          <rect x="571" y="566.6" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+        </g>
       </g>
-      <g id="GunDetail" transform="translate(22 -175)">
-        <rect class="panel-soft" x="0" y="0" width="300" height="72"/>
-        <text class="text"><tspan x="10" y="27">(EMPTY)</tspan><tspan x="10" y="54">AMMO : —</tspan></text>
+      <g id="Effect_Show_3">
+        <g>
+          <rect x="644" y="559.6" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+          <rect x="651" y="566.6" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+        </g>
       </g>
-      <g id="ChatShow" transform="translate(22 -405)">
-        <rect x="0" y="0" width="320" height="176" fill="#101820" fill-opacity=".72"/>
-        <text class="text"><tspan x="10" y="20"></tspan></text>
+      <g id="Effect_Show_4">
+        <g>
+          <rect x="724" y="559.6" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+          <rect x="731" y="566.6" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+        </g>
       </g>
-      <g id="InputChat" transform="translate(22 -218)">
-        <rect class="panel-soft" x="0" y="0" width="320" height="34"/>
-        <text class="text-small"><tspan x="10" y="22">Click to chat...</tspan></text>
+      <g id="Panel_item_1">
+        <g>
+          <rect x="404" y="633.6" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+          <rect x="411" y="640.6" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+        </g>
+        <g id="NumberItem">
+          <text transform="matrix(1 0 0 1 468 698.6)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+        </g>
       </g>
-      <g id="btn_Craft" transform="translate(355 -36)">
-        <use href="#HudButton" xlink:href="#HudButton"/>
-        <g transform="scale(.72)"><use href="#Icon_Hammer_Craft" xlink:href="#Icon_Hammer_Craft"/></g>
+      <g id="Panel_item_2">
+        <g>
+          <rect x="484" y="633.6" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+          <rect x="491" y="640.6" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+        </g>
+        <g id="NumberItem_FL">
+          <text transform="matrix(1 0 0 1 548 698.6)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+        </g>
       </g>
-    </g>
-
-    <g id="Anchor_Left_Bottom_FL" transform="matrix(1 0 0 1 642.8 359.75)">
-      <g id="BackPack_tyle_1" transform="translate(-172 -104)">
-        <g id="Mask_Item_7" transform="translate(120 -23.3)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemMask7"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Panel_item_8_FL_FL" transform="translate(120 56.7)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemBag1"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
+      <g id="Panel_item_3">
+        <g>
+          <rect x="564" y="633.6" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+          <rect x="571" y="640.6" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+        </g>
+        <g id="NumberItem_FL_FL">
+          <text transform="matrix(1 0 0 1 628 698.6)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+        </g>
       </g>
-      <g id="BackPack_tyle_2" transform="translate(-172 -104)">
-        <g id="Panel_item_7_FL" transform="translate(40 -23.3)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemBag2"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Panel_item_8_FL" transform="translate(40 56.7)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemBag3"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Panel_item_9_FL" transform="translate(120 -23.3)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemBag4"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Panel_item_10_FL" transform="translate(120 56.7)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemBag5"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
+      <g id="Panel_item_4">
+        <g>
+          <rect x="644" y="633.6" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+          <rect x="651" y="640.6" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+        </g>
+        <g id="NumberItem_FL_FL_FL">
+          <text transform="matrix(1 0 0 1 708 698.6)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+        </g>
       </g>
-      <g id="BackPack_tyle_3" transform="translate(-172 -104)">
-        <g id="Panel_item_7" transform="translate(-40 -23.3)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemBag6"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Panel_item_8" transform="translate(-40 56.7)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemBag7"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Panel_item_9" transform="translate(40 -23.3)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemBag8"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Panel_item_10" transform="translate(40 56.7)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemBag9"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Panel_item_11" transform="translate(120 -23.3)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemBag10"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Panel_item_12" transform="translate(120 56.7)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemBag11"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
+      <g id="Panel_item_5">
+        <g>
+          <rect x="724" y="633.6" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+          <rect x="731" y="640.6" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+        </g>
+        <g id="NumberItem_FL_FL_FL_FL">
+          <text transform="matrix(1 0 0 1 788 698.6)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+        </g>
       </g>
-      <g id="Skill_Show_1" transform="translate(-48 -224)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemSkill1"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-      <g id="Skill_Show_2" transform="translate(-48 -296)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemSkill2"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-      <g id="Skill_Show_3" transform="translate(-48 -368)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemSkill3"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-    </g>
-
-    <g id="Anchor_Left_Bottom_2" transform="matrix(1 0 0 1 638.9 359.75)">
-      <g id="btn_interactive" transform="translate(-280 -134)">
-        <rect class="panel" x="-35" y="-28" width="70" height="56"/>
-        <g transform="scale(.8)"><use href="#Icon_Interactive" xlink:href="#Icon_Interactive"/></g>
-      </g>
-    </g>
-
-    <g id="Anchor_Top_Left_2" transform="matrix(1 0 0 1 638 -355.95)">
-      <g transform="translate(-350 12)">
-        <rect class="panel" x="0" y="0" width="338" height="440"/>
-        <text class="text-small" x="18" y="25">GENERATOR</text>
-      </g>
-      <g id="Btn_Panel_objective_FL" transform="translate(-32 34)"><use href="#HudButton" xlink:href="#HudButton"/><g transform="scale(.65)"><use href="#Icon_Exit" xlink:href="#Icon_Exit"/></g></g>
-      <g id="NameGen" transform="translate(-320 66)"><rect x="0" y="0" width="260" height="30" fill="none"/><text class="text-large" text-anchor="middle"><tspan x="130" y="22">Generator</tspan></text></g>
-      <g id="HpGen" transform="translate(-320 103)"><rect x="0" y="0" width="260" height="24" fill="none"/><text class="text-small" text-anchor="middle"><tspan x="130" y="18">0/0</tspan></text></g>
-      <g id="Slot_gen_Wood" transform="translate(-240 246)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemGenWood"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-      <g id="Slot_gen_Stone" transform="translate(-240 318)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemGenStone"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-      <g id="Slot_gen_Iron" transform="translate(-240 390)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemGenIron"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-      <g id="Btn_Press_false_TakeWood" transform="translate(-144 246)"><use href="#HudButton" xlink:href="#HudButton"/><text class="text-small" text-anchor="middle" y="4">TAKE</text><g id="NumberItemTakeWood"><text class="text-small"><tspan x="0" y="0"></tspan></text></g></g>
-      <g id="Btn_Press_false_TakeStone" transform="translate(-144 318)"><use href="#HudButton" xlink:href="#HudButton"/><text class="text-small" text-anchor="middle" y="4">TAKE</text><g id="NumberItemTakeStone"><text class="text-small"><tspan x="0" y="0"></tspan></text></g></g>
-      <g id="Btn_Press_false_TakeIron" transform="translate(-144 390)"><use href="#HudButton" xlink:href="#HudButton"/><text class="text-small" text-anchor="middle" y="4">TAKE</text><g id="NumberItemTakeIron"><text class="text-small"><tspan x="0" y="0"></tspan></text></g></g>
-    </g>
-
-    <g id="Anchor_Top_Left_3" transform="matrix(1 0 0 1 638 -355.95)">
-      <g transform="translate(-350 12)">
-        <rect class="panel" x="0" y="0" width="338" height="440"/>
-        <text class="text-small" x="18" y="25">WEAPON UPGRADE</text>
-      </g>
-      <g id="Btn_Panel_objective_FL_FL" transform="translate(-32 34)"><use href="#HudButton" xlink:href="#HudButton"/><g transform="scale(.65)"><use href="#Icon_Exit_FL" xlink:href="#Icon_Exit_FL"/></g></g>
-      <g id="NameGen_FL" transform="translate(-320 66)"><rect x="0" y="0" width="260" height="30" fill="none"/><text class="text-large" text-anchor="middle"><tspan x="130" y="22">Upgrade</tspan></text></g>
-      <g id="HpUpgrate" transform="translate(-320 103)"><rect x="0" y="0" width="260" height="24" fill="none"/><text class="text-small" text-anchor="middle"><tspan x="130" y="18">UPGRADE</tspan></text></g>
-      <g id="Slot_CurrentWeapon" transform="translate(-240 246)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCurrentWeapon"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-      <g id="Slot_Done_Upgrate" transform="translate(-240 390)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemDoneUpgrade"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-      <g id="Btn_Press_false_TakeWeapon" transform="translate(-144 390)">
-        <use href="#Ui_Btn_Color_2_0_Layer0_0_FILL" xlink:href="#Ui_Btn_Color_2_0_Layer0_0_FILL"/>
-        <text class="text-small" text-anchor="middle" y="4">TAKE</text>
-      </g>
-      <g id="LoadUi_0_Layer0_0_FILL" transform="translate(-240 310)">
-        <path d="M-110-8H110V8H-110Z" fill="#233746"/>
+      <g id="Panel_item_6">
+        <g>
+          <rect x="804" y="633.6" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+          <rect x="811" y="640.6" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+        </g>
+        <g id="NumberItem_FL_FL_FL_FL_FL">
+          <text transform="matrix(1 0 0 1 868 698.6)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+        </g>
       </g>
     </g>
-
+    <g id="Anchor_Left_Bottom">
+      <g id="Hp_Bg">
+        <rect x="19" y="652.789" width="301.7" height="54.011" fill="#172633" stroke="#52718b" stroke-width="3"/>
+        <rect x="27.228" y="666.292" width="285.244" height="27.005" fill="#263a49"/>
+      </g>
+      <g id="Hp_Fill">
+        <rect x="32.714" y="664.041" width="274.272" height="31.507" fill="#79ff92"/>
+      </g>
+      <g id="GunDetail">
+        <rect class="panel-soft" x="20" y="571.45" width="300" height="72" fill="#172633" stroke="#354d60" stroke-width="2"/>
+        <text transform="matrix(1 0 0 1 30 598.45)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1"><tspan x="0" y="0">(EMPTY)</tspan><tspan x="0" y="27">AMMO : —</tspan></text>
+      </g>
+      <g id="ChatShow">
+        <rect x="20" y="128.636" width="292.472" height="388.814" fill="#101820" fill-opacity="0.72"/>
+      </g>
+      <g id="InputChat">
+        <rect class="panel-soft" x="20" y="528.45" width="320" height="34" fill="#172633" stroke="#354d60" stroke-width="2"/>
+        <text transform="matrix(1 0 0 1 30 550.45)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="11" fill="#aebdc8"><tspan x="0" y="0">Click to chat...</tspan></text>
+      </g>
+      <g id="btn_Craft">
+        <rect x="333.7" y="666" width="40" height="36" fill="#1c2a35" stroke="#6587a2" stroke-width="2"/>
+      </g>
+    </g>
+    <g id="Anchor_Left_Bottom_FL">
+      <g id="BackPack_tyle_1">
+        <g id="Mask_Item_7">
+          <g>
+            <rect x="1194.8" y="556.45" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="1201.8" y="563.45" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemMask7">
+            <text transform="matrix(1 0 0 1 1258.8 621.45)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Panel_item_8_FL_FL">
+          <g>
+            <rect x="1194.8" y="636.45" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="1201.8" y="643.45" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemBag1">
+            <text transform="matrix(1 0 0 1 1258.8 701.45)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+      </g>
+      <g id="BackPack_tyle_2">
+        <g id="Panel_item_7_FL">
+          <g>
+            <rect x="1114.8" y="556.45" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="1121.8" y="563.45" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemBag2">
+            <text transform="matrix(1 0 0 1 1178.8 621.45)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Panel_item_8_FL">
+          <g>
+            <rect x="1114.8" y="636.45" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="1121.8" y="643.45" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemBag3">
+            <text transform="matrix(1 0 0 1 1178.8 701.45)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Panel_item_9_FL">
+          <g>
+            <rect x="1194.8" y="556.45" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="1201.8" y="563.45" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemBag4">
+            <text transform="matrix(1 0 0 1 1258.8 621.45)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Panel_item_10_FL">
+          <g>
+            <rect x="1194.8" y="636.45" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="1201.8" y="643.45" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemBag5">
+            <text transform="matrix(1 0 0 1 1258.8 701.45)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+      </g>
+      <g id="BackPack_tyle_3">
+        <g id="Panel_item_7">
+          <g>
+            <rect x="1034.8" y="556.45" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="1041.8" y="563.45" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemBag6">
+            <text transform="matrix(1 0 0 1 1098.8 621.45)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Panel_item_8">
+          <g>
+            <rect x="1034.8" y="636.45" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="1041.8" y="643.45" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemBag7">
+            <text transform="matrix(1 0 0 1 1098.8 701.45)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Panel_item_9">
+          <g>
+            <rect x="1114.8" y="556.45" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="1121.8" y="563.45" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemBag8">
+            <text transform="matrix(1 0 0 1 1178.8 621.45)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Panel_item_10">
+          <g>
+            <rect x="1114.8" y="636.45" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="1121.8" y="643.45" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemBag9">
+            <text transform="matrix(1 0 0 1 1178.8 701.45)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Panel_item_11">
+          <g>
+            <rect x="1194.8" y="556.45" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="1201.8" y="563.45" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemBag10">
+            <text transform="matrix(1 0 0 1 1258.8 621.45)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Panel_item_12">
+          <g>
+            <rect x="1194.8" y="636.45" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="1201.8" y="643.45" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemBag11">
+            <text transform="matrix(1 0 0 1 1258.8 701.45)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+      </g>
+      <g id="Skill_Show_1">
+        <g>
+          <rect x="1198.8" y="459.75" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+          <rect x="1205.8" y="466.75" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+        </g>
+        <g id="NumberItemSkill1">
+          <text transform="matrix(1 0 0 1 1262.8 524.75)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+        </g>
+      </g>
+      <g id="Skill_Show_2">
+        <g>
+          <rect x="1198.8" y="387.75" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+          <rect x="1205.8" y="394.75" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+        </g>
+        <g id="NumberItemSkill2">
+          <text transform="matrix(1 0 0 1 1262.8 452.75)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+        </g>
+      </g>
+      <g id="Skill_Show_3">
+        <g>
+          <rect x="1198.8" y="315.75" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+          <rect x="1205.8" y="322.75" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+        </g>
+        <g id="NumberItemSkill3">
+          <text transform="matrix(1 0 0 1 1262.8 380.75)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+        </g>
+      </g>
+    </g>
+    <g id="Anchor_Left_Bottom_2">
+      <g id="btn_interactive">
+        <rect class="panel" x="963.9" y="557.75" width="70" height="56" fill="#101820" stroke="#52718b" stroke-width="3"/>
+      </g>
+    </g>
+    <g id="Anchor_Top_Left_2">
+      <g>
+        <rect class="panel" x="928" y="16.05" width="338" height="440" fill="#101820" stroke="#52718b" stroke-width="3"/>
+        <text transform="matrix(1 0 0 1 946 41.05)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="11" fill="#aebdc8"><tspan x="0" y="0">GENERATOR</tspan></text>
+      </g>
+      <g id="Btn_Panel_objective_FL">
+        <rect x="1226" y="20.05" width="40" height="36" fill="#1c2a35" stroke="#6587a2" stroke-width="2"/>
+      </g>
+      <g id="NameGen">
+        <text transform="matrix(1 0 0 1 1088 92.05)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="22" font-weight="bold" fill="#f0f3f5" text-anchor="middle"><tspan x="0" y="0">Generator</tspan></text>
+      </g>
+      <g id="HpGen">
+        <text transform="matrix(1 0 0 1 1088 125.05)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="11" fill="#aebdc8" text-anchor="middle"><tspan x="0" y="0">0/0</tspan></text>
+      </g>
+      <g id="Slot_gen_Wood">
+        <g>
+          <rect x="1002" y="214.05" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+          <rect x="1009" y="221.05" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+        </g>
+        <g id="NumberItemGenWood">
+          <text transform="matrix(1 0 0 1 1066 279.05)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+        </g>
+      </g>
+      <g id="Slot_gen_Stone">
+        <g>
+          <rect x="1002" y="286.05" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+          <rect x="1009" y="293.05" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+        </g>
+        <g id="NumberItemGenStone">
+          <text transform="matrix(1 0 0 1 1066 351.05)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+        </g>
+      </g>
+      <g id="Slot_gen_Iron">
+        <g>
+          <rect x="1002" y="358.05" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+          <rect x="1009" y="365.05" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+        </g>
+        <g id="NumberItemGenIron">
+          <text transform="matrix(1 0 0 1 1066 423.05)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+        </g>
+      </g>
+      <g id="Btn_Press_false_TakeWood">
+        <rect x="1114" y="232.05" width="40" height="36" fill="#1c2a35" stroke="#6587a2" stroke-width="2"/>
+        <text transform="matrix(1 0 0 1 1134 254.05)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="11" fill="#aebdc8" text-anchor="middle"><tspan x="0" y="0">TAKE</tspan></text>
+      </g>
+      <g id="Btn_Press_false_TakeStone">
+        <rect x="1114" y="304.05" width="40" height="36" fill="#1c2a35" stroke="#6587a2" stroke-width="2"/>
+        <text transform="matrix(1 0 0 1 1134 326.05)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="11" fill="#aebdc8" text-anchor="middle"><tspan x="0" y="0">TAKE</tspan></text>
+      </g>
+      <g id="Btn_Press_false_TakeIron">
+        <rect x="1114" y="376.05" width="40" height="36" fill="#1c2a35" stroke="#6587a2" stroke-width="2"/>
+        <text transform="matrix(1 0 0 1 1134 398.05)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="11" fill="#aebdc8" text-anchor="middle"><tspan x="0" y="0">TAKE</tspan></text>
+      </g>
+    </g>
+    <g id="Anchor_Top_Left_3">
+      <g>
+        <rect class="panel" x="928" y="16.05" width="270.8" height="408.95" fill="#101820" stroke="#52718b" stroke-width="3"/>
+        <text transform="matrix(0.862 0 0 1 942.421 39.286)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="10.219" fill="#aebdc8"><tspan x="0" y="0">WEAPON UPGRADE</tspan></text>
+        <rect class="panel" x="928" y="16.05" width="270.8" height="36.343" fill="#ff1820" stroke="#52718b" stroke-width="3"/>
+      </g>
+      <g id="Btn_Panel_objective_FL_FL">
+        <rect x="1158.8" y="16.393" width="40" height="36" fill="#d4145a" stroke="#6587a2" stroke-width="2"/>
+      </g>
+      <g id="NameGen_FL">
+        <text transform="matrix(0.996 0 0 1 1067 90.008)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="33.792" font-weight="bold" fill="#f0f3f5" text-anchor="middle"><tspan x="0" y="0">Upgrade</tspan></text>
+      </g>
+      <g id="HpUpgrate">
+        <text transform="matrix(1 0 0 1 1066.661 126.707)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="11" fill="#aebdc8" text-anchor="middle"><tspan x="0" y="0">UPGRADE</tspan></text>
+      </g>
+      <g id="Slot_CurrentWeapon">
+        <g>
+          <rect x="952" y="211.94" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+          <rect x="959" y="218.94" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+        </g>
+        <g id="NumberItemCurrentWeapon">
+          <text transform="matrix(1 0 0 1 1016 276.94)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+        </g>
+      </g>
+      <g id="Slot_Done_Upgrate">
+        <g>
+          <rect x="1101.948" y="211.94" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+          <rect x="1108.948" y="218.94" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+        </g>
+        <g id="NumberItemDoneUpgrade">
+          <text transform="matrix(1 0 0 1 1165.948 276.94)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+        </g>
+      </g>
+      <g id="Btn_Press_false_TakeWeapon">
+        <rect x="1005.808" y="334.975" width="108.192" height="78.05" fill="#1c2a35" stroke="#6587a2" stroke-width="2"/>
+        <text transform="matrix(1.248 0 0 1 1059.904 382.672)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="23.848" fill="#aebdc8" text-anchor="middle"><tspan x="0" y="0">TAKE</tspan></text>
+      </g>
+      <g id="LoadUi_0_Layer0_0_FILL">
+        <rect x="950.588" y="304.05" width="220" height="16" fill="#233746"/>
+      </g>
+    </g>
     <g id="Anchor_Center_1">
       <g id="PanelCraft">
-        <rect class="panel" x="-392" y="-264" width="784" height="528"/>
-        <rect x="-384" y="-256" width="768" height="38" fill="#1c2d3a"/>
-        <text class="text-large" x="-365" y="-231">ITEMS</text>
-        <g id="Btn_Closted_Panel" transform="translate(348 -237)"><use href="#HudButton" xlink:href="#HudButton"/><g transform="scale(.62)"><use href="#Icon_Exit_FL_FL" xlink:href="#Icon_Exit_FL_FL"/></g></g>
-        <g id="Btn_Catalog_weapon" transform="translate(-335 -158)"><use href="#Ui_Btn_Color_2_Layer1_0_FILL" xlink:href="#Ui_Btn_Color_2_Layer1_0_FILL"/><g transform="scale(.62)"><use href="#Icon_Weapon" xlink:href="#Icon_Weapon"/></g></g>
-        <g id="Btn_Catalog_Block" transform="translate(-335 -108)"><use href="#Ui_Btn_Color_2_Layer1_0_FILL" xlink:href="#Ui_Btn_Color_2_Layer1_0_FILL"/><g transform="scale(.62)"><use href="#Icon_Block" xlink:href="#Icon_Block"/></g></g>
-        <g id="Btn_Catalog_Turrent" transform="translate(-335 -58)"><use href="#Ui_Btn_Color_2_Layer1_0_FILL" xlink:href="#Ui_Btn_Color_2_Layer1_0_FILL"/><g transform="scale(.62)"><use href="#Icon_Turrent" xlink:href="#Icon_Turrent"/></g></g>
-        <g id="Btn_Catalog_Ammo" transform="translate(-335 -8)"><use href="#Ui_Btn_Color_2_Layer1_0_FILL" xlink:href="#Ui_Btn_Color_2_Layer1_0_FILL"/><g transform="scale(.62)"><use href="#Icon_Ammo" xlink:href="#Icon_Ammo"/></g></g>
-        <g id="Btn_Catalog_Gen" transform="translate(-335 42)"><use href="#Ui_Btn_Color_2_Layer1_0_FILL" xlink:href="#Ui_Btn_Color_2_Layer1_0_FILL"/><g transform="scale(.62)"><use href="#Icon_Gen" xlink:href="#Icon_Gen"/></g></g>
-        <g id="Btn_Catalog_Other" transform="translate(-335 92)"><use href="#Ui_Btn_Color_2_Layer1_0_FILL" xlink:href="#Ui_Btn_Color_2_Layer1_0_FILL"/><g transform="scale(.62)"><use href="#Icon_Other" xlink:href="#Icon_Other"/></g></g>
-        <g id="Slot_1" transform="translate(-242 -170)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCraft1"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Slot_2" transform="translate(-170 -170)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCraft2"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Slot_3" transform="translate(-98 -170)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCraft3"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Slot_4" transform="translate(-26 -170)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCraft4"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Slot_5" transform="translate(46 -170)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCraft5"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Slot_6" transform="translate(-242 -98)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCraft6"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Slot_7" transform="translate(-170 -98)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCraft7"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Slot_8" transform="translate(-98 -98)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCraft8"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Slot_9" transform="translate(-26 -98)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCraft9"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Slot_10" transform="translate(46 -98)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCraft10"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Slot_11" transform="translate(-242 -26)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCraft11"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Slot_12" transform="translate(-170 -26)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCraft12"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Slot_13" transform="translate(-98 -26)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCraft13"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Slot_14" transform="translate(-26 -26)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCraft14"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Slot_15" transform="translate(46 -26)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCraft15"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Slot_16" transform="translate(-242 46)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCraft16"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Slot_17" transform="translate(-170 46)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCraft17"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Slot_18" transform="translate(-98 46)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCraft18"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Slot_19" transform="translate(-26 46)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCraft19"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Slot_20" transform="translate(46 46)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemCraft20"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Name_Item" transform="translate(135 -145)"><rect width="210" height="38" fill="none"/><text class="text-large" text-anchor="middle"><tspan x="105" y="25">Item</tspan></text></g>
-        <g id="Detail_Item" transform="translate(135 -98)"><rect width="210" height="76" fill="none"/><text class="text-small" text-anchor="middle"><tspan x="105" y="20"></tspan><tspan x="105" y="42"></tspan></text></g>
-        <g id="Icon_Current_slot" transform="translate(240 36)"><use href="#HudSlot" xlink:href="#HudSlot"/></g>
-        <g id="Request_item_Wood" transform="translate(180 128)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemRequestWood"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Request_item_Stone" transform="translate(252 128)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemRequestStone"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Request_item_Iron" transform="translate(324 128)"><use href="#HudSlot" xlink:href="#HudSlot"/><g id="NumberItemRequestIron"><text class="text" text-anchor="end"><tspan x="28" y="29">N</tspan></text></g></g>
-        <g id="Btn_confirm_Craft" transform="translate(240 206)"><use href="#HudButton" xlink:href="#HudButton"/><g transform="scale(.62)"><use href="#Icon_Hanmmer" xlink:href="#Icon_Hanmmer"/></g></g>
-        <g id="notification_AlignCenter" transform="translate(-150 210)"><rect width="300" height="24" fill="none"/><text class="text-small" text-anchor="middle"><tspan x="150" y="17"></tspan></text></g>
+        <rect class="panel" x="248" y="96" width="784" height="528" fill="#101820" stroke="#52718b" stroke-width="3"/>
+        <rect x="248" y="96" width="784" height="46" fill="#ff6969" stroke="#52718b" stroke-width="2" stroke-miterlimit="10"/>
+        <text transform="matrix(1 0 0 1 275 129)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="22" font-weight="bold" fill="#f0f3f5"><tspan x="0" y="0">ITEMS</tspan></text>
+        <g id="Btn_Closted_Panel">
+          <rect x="987.148" y="96" width="45.876" height="46" fill="#960000" stroke="#52718b" stroke-width="2"/>
+        </g>
+        <g id="Btn_Catalog_weapon">
+          <rect x="283" y="180" width="44" height="44" fill="#1c2a35" stroke="#6587a2" stroke-width="2"/>
+        </g>
+        <g id="Btn_Catalog_Block">
+          <rect x="283" y="230" width="44" height="44" fill="#1c2a35" stroke="#6587a2" stroke-width="2"/>
+        </g>
+        <g id="Btn_Catalog_Turrent">
+          <rect x="283" y="280" width="44" height="44" fill="#1c2a35" stroke="#6587a2" stroke-width="2"/>
+        </g>
+        <g id="Btn_Catalog_Ammo">
+          <rect x="283" y="330" width="44" height="44" fill="#1c2a35" stroke="#6587a2" stroke-width="2"/>
+        </g>
+        <g id="Btn_Catalog_Gen">
+          <rect x="283" y="380" width="44" height="44" fill="#1c2a35" stroke="#6587a2" stroke-width="2"/>
+        </g>
+        <g id="Btn_Catalog_Other">
+          <rect x="283" y="430" width="44" height="44" fill="#1c2a35" stroke="#6587a2" stroke-width="2"/>
+        </g>
+        <g id="Slot_1">
+          <g>
+            <rect x="362" y="154" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="369" y="161" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemCraft1">
+            <text transform="matrix(1 0 0 1 426 219)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Slot_2">
+          <g>
+            <rect x="434" y="154" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="441" y="161" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemCraft2">
+            <text transform="matrix(1 0 0 1 498 219)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Slot_3">
+          <g>
+            <rect x="506" y="154" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="513" y="161" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemCraft3">
+            <text transform="matrix(1 0 0 1 570 219)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Slot_4">
+          <g>
+            <rect x="578" y="154" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="585" y="161" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemCraft4">
+            <text transform="matrix(1 0 0 1 642 219)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Slot_5">
+          <g>
+            <rect x="650" y="154" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="657" y="161" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemCraft5">
+            <text transform="matrix(1 0 0 1 714 219)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Slot_6">
+          <g>
+            <rect x="362" y="226" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="369" y="233" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemCraft6">
+            <text transform="matrix(1 0 0 1 426 291)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Slot_7">
+          <g>
+            <rect x="434" y="226" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="441" y="233" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemCraft7">
+            <text transform="matrix(1 0 0 1 498 291)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Slot_8">
+          <g>
+            <rect x="506" y="226" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="513" y="233" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemCraft8">
+            <text transform="matrix(1 0 0 1 570 291)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Slot_9">
+          <g>
+            <rect x="578" y="226" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="585" y="233" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemCraft9">
+            <text transform="matrix(1 0 0 1 642 291)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Slot_10">
+          <g>
+            <rect x="650" y="226" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="657" y="233" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemCraft10">
+            <text transform="matrix(1 0 0 1 714 291)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Slot_11">
+          <g>
+            <rect x="362" y="298" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="369" y="305" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemCraft11">
+            <text transform="matrix(1 0 0 1 426 363)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Slot_12">
+          <g>
+            <rect x="434" y="298" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="441" y="305" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemCraft12">
+            <text transform="matrix(1 0 0 1 498 363)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Slot_13">
+          <g>
+            <rect x="506" y="298" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="513" y="305" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemCraft13">
+            <text transform="matrix(1 0 0 1 570 363)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Slot_14">
+          <g>
+            <rect x="578" y="298" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="585" y="305" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemCraft14">
+            <text transform="matrix(1 0 0 1 642 363)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Slot_15">
+          <g>
+            <rect x="650" y="298" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="657" y="305" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemCraft15">
+            <text transform="matrix(1 0 0 1 714 363)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Slot_16">
+          <g>
+            <rect x="362" y="370" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="369" y="377" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemCraft16">
+            <text transform="matrix(1 0 0 1 426 435)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Slot_17">
+          <g>
+            <rect x="434" y="370" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="441" y="377" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemCraft17">
+            <text transform="matrix(1 0 0 1 498 435)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Slot_18">
+          <g>
+            <rect x="506" y="370" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="513" y="377" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemCraft18">
+            <text transform="matrix(1 0 0 1 570 435)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Slot_19">
+          <g>
+            <rect x="578" y="370" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="585" y="377" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemCraft19">
+            <text transform="matrix(1 0 0 1 642 435)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Slot_20">
+          <g>
+            <rect x="650" y="370" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="657" y="377" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemCraft20">
+            <text transform="matrix(1 0 0 1 714 435)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Name_Item">
+          <text transform="matrix(1 0 0 1 880 240)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="22" font-weight="bold" fill="#f0f3f5" text-anchor="middle"><tspan x="0" y="0">Item</tspan></text>
+        </g>
+        <g id="Icon_Current_slot">
+          <g>
+            <rect x="844" y="360" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="851" y="367" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+        </g>
+        <g id="Request_item_Wood">
+          <g>
+            <rect x="784" y="452" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="791" y="459" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemRequestWood">
+            <text transform="matrix(1 0 0 1 848 517)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Request_item_Stone">
+          <g>
+            <rect x="856" y="452" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="863" y="459" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemRequestStone">
+            <text transform="matrix(1 0 0 1 920 517)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Request_item_Iron">
+          <g>
+            <rect x="928" y="452" width="72" height="72" fill="#192936" stroke="#52718b" stroke-width="3"/>
+            <rect x="935" y="459" width="58" height="58" fill="#0d151c" stroke="#293d4d" stroke-width="2"/>
+          </g>
+          <g id="NumberItemRequestIron">
+            <text transform="matrix(1 0 0 1 992 517)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="end"><tspan x="0" y="0">N</tspan></text>
+          </g>
+        </g>
+        <g id="Btn_confirm_Craft">
+          <rect x="860" y="548" width="40" height="36" fill="#1c2a35" stroke="#6587a2" stroke-width="2"/>
+        </g>
       </g>
     </g>
-
     <g id="Anchor_Center_2">
-      <rect class="panel" x="-180" y="-175" width="360" height="350"/>
-      <text class="text-large" text-anchor="middle" y="-130">SETTINGS</text>
-      <g id="Btn_Closted_Setting" transform="translate(145 -145)"><use href="#HudButton" xlink:href="#HudButton"/><g transform="scale(.62)"><use href="#Icon_Exit_FL" xlink:href="#Icon_Exit_FL"/></g></g>
-      <g id="Btn_Audio_Settings" transform="translate(0 -35)"><use href="#HudButton" xlink:href="#HudButton"/><g transform="scale(.72)"><use href="#Icon_Audio" xlink:href="#Icon_Audio"/></g></g>
-      <text class="text" text-anchor="middle" y="70"><tspan x="0" y="70">Leave Game</tspan></text>
+      <rect class="panel" x="460" y="185" width="360" height="350" fill="#101820" stroke="#52718b" stroke-width="3"/>
+      <text transform="matrix(1 0 0 1 640 230)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="22" font-weight="bold" fill="#f0f3f5" text-anchor="middle"><tspan x="0" y="0">SETTINGS</tspan></text>
+      <g id="Btn_Closted_Setting">
+        <rect x="765" y="197" width="40" height="36" fill="#1c2a35" stroke="#6587a2" stroke-width="2"/>
+      </g>
+      <g id="Btn_Audio_Settings">
+        <rect x="620" y="307" width="40" height="36" fill="#1c2a35" stroke="#6587a2" stroke-width="2"/>
+      </g>
+      <text transform="matrix(1 0 0 1 640 430)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="middle"><tspan x="0" y="0">Leave Game</tspan></text>
     </g>
-
     <g id="Anchor_Center_3">
-      <rect class="panel" x="-300" y="-205" width="600" height="410"/>
-      <g id="Referee_Text" transform="translate(-260 -166)"><rect width="520" height="48" fill="none"/><text class="text-large" text-anchor="middle"><tspan x="260" y="31">Match complete</tspan></text></g>
-      <g id="Objective_Text" transform="translate(-260 -96)"><rect width="520" height="70" fill="none"/><text class="text" text-anchor="middle"><tspan x="260" y="28">Objective</tspan></text></g>
-      <g id="Detail_Text" transform="translate(-260 -32)"><rect width="520" height="140" fill="none"/><text class="text"><tspan x="8" y="24"></tspan></text></g>
-      <g id="Btn_Press_false_Exit" transform="translate(0 120.5)"><use href="#HudButton" xlink:href="#HudButton"/><text class="text-small" text-anchor="middle" y="4">EXIT</text></g>
+      <rect class="panel" x="340" y="155" width="600" height="410" fill="#101820" stroke="#52718b" stroke-width="3"/>
+      <g id="Referee_Text">
+        <text transform="matrix(1 0 0 1 644 233)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="48" font-weight="bold" fill="#f0f3f5" text-anchor="middle"><tspan x="0" y="0">Match complete</tspan></text>
+      </g>
+      <g id="Objective_Text">
+        <text transform="matrix(1 0 0 1 640 292)" x="0" y="0" xml:space="preserve" font-family="monospace" font-size="15" fill="#e7edf1" text-anchor="middle"><tspan x="0" y="0">Objective</tspan></text>
+      </g>
+      <g id="Btn_Press_false_Exit">
+        <rect x="525.148" y="489.95" width="224" height="66.5" fill="#1c2a35" stroke="#6587a2" stroke-width="2"/>
+      </g>
     </g>
   </g>
 </svg>
