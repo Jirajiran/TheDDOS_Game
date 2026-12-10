@@ -273,8 +273,37 @@
   grid-column: 3;
   grid-row: 3;
   display: flex;
+  gap: 10px;
   justify-content: end;
   align-items: end;
+}
+
+/* Settings popover (name + audio) anchored bottom-right inside the 16:9 stage */
+.shell-settings {
+  position: absolute;
+  right: 24px;
+  bottom: 84px;
+  z-index: 6;
+  width: min(300px, 80vw);
+  display: grid;
+  gap: 10px;
+  padding: 14px;
+}
+
+.shell-settings[hidden] {
+  display: none !important;
+}
+
+.shell-settings-title {
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: var(--shell-dust);
+}
+
+.shell-settings-label {
+  font-size: 11px;
+  color: var(--shell-ink-dim);
+  text-transform: uppercase;
 }
 
 /* Skin drawer — preview stage mock (not a real picker) */

@@ -12,43 +12,13 @@
     <link rel="icon" type="image/svg+xml" href="Asset/AssetSVG/favicon.svg" />
     <link rel="stylesheet" href="/css/main.css" />
     <link rel="stylesheet" href="/css/menu-shell.css" />
-    <!-- CreateJS MainMenu kept optional; DOM shell is Step-1 UX (USE_CREATEJS_MENU in mainMenuUi.js). -->
-    <script src="https://code.createjs.com/1.0.0/createjs.min.js"></script>
-    <script src="/Design/MainMenu.js"></script>
   </head>
   <body>
     <div id="app">
-      <!-- MENU (shown after boot preload) — MainMenu.svg + thin HTML overlays -->
+      <!-- MENU (shown after boot preload) — pure DOM shell (js/ui/shell/menuShell.js) -->
       <section id="screen-menu" class="screen" hidden aria-label="Menu">
         <div id="main-menu-mount" class="main-menu-mount" aria-hidden="false"></div>
-        <div class="main-menu-overlays" aria-label="Menu inputs">
-          <input
-            type="text"
-            id="menu-name-input"
-            class="menu-overlay-input menu-name-input"
-            maxlength="24"
-            placeholder="YOUR NAME"
-            autocomplete="nickname"
-          />
-          <input
-            type="text"
-            id="menu-room-input"
-            class="menu-overlay-input menu-room-input"
-            maxlength="8"
-            inputmode="numeric"
-            placeholder="1234567"
-            hidden
-          />
-          <input
-            type="text"
-            id="menu-join-input"
-            class="menu-overlay-input menu-join-input"
-            maxlength="32"
-            placeholder="Input"
-            hidden
-          />
-        </div>
-        <!-- Legacy hooks kept for app.js / boot (hidden — SVG drives UX) -->
+        <!-- Legacy hooks kept for app.js / boot (hidden) -->
         <div class="menu-legacy" hidden aria-hidden="true">
           <select id="sel-mode">
             <option value="FLAT_SURVIVAL">Flat</option>
@@ -148,7 +118,7 @@
         </div>
       </section>
 
-      <!-- PLAYING — HUD/craft/gen/end = SVG PlayerUI only -->
+      <!-- PLAYING — DOM HUD (js/playerUiGamePlay.js) over the world canvas -->
       <section id="screen-playing" class="screen" hidden aria-label="Playing">
         <div class="canvas-wrap">
           <canvas id="game-canvas" width="800" height="600"></canvas>

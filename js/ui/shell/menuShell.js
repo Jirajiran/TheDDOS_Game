@@ -264,8 +264,35 @@ export function createMenuShell(opts) {
   const btnEditor = bevelBtn('EDITOR', 'is-grey');
   btnEditor.id = 'shell-btn-editor';
   btnEditor.title = 'Open map editor';
+  const btnSettings = bevelBtn('SETTINGS', 'is-blue');
+  btnSettings.id = 'shell-btn-settings';
+  btnSettings.title = 'Name + audio settings';
   const bottomRight = el('div', 'shell-bottom-right');
+  bottomRight.appendChild(btnSettings);
   bottomRight.appendChild(btnEditor);
+
+  // Settings popover — reuses the main name input + AUDIO button logic.
+  const settingsPanel = el('div', 'shell-panel shell-settings');
+  settingsPanel.id = 'shell-settings-panel';
+  settingsPanel.hidden = true;
+  const settingsTitle = el('div', 'shell-settings-title', 'SETTINGS');
+  const settingsNameLabel = el('label', 'shell-settings-label', 'Player name');
+  const settingsNameInput = el('input', 'shell-input');
+  settingsNameInput.type = 'text';
+  settingsNameInput.maxLength = 24;
+  settingsNameInput.value = state.playerName;
+  settingsNameInput.id = 'shell-settings-name';
+  settingsNameLabel.htmlFor = settingsNameInput.id;
+  const settingsAudioBtn = bevelBtn('AUDIO', 'is-blue');
+  settingsAudioBtn.id = 'shell-settings-audio';
+  const settingsCloseBtn = bevelBtn('CLOSE', 'is-grey');
+  settingsPanel.append(
+    settingsTitle,
+    settingsNameLabel,
+    settingsNameInput,
+    settingsAudioBtn,
+    settingsCloseBtn
+  );
 
   const skinDrawer = el('aside', 'shell-skin-drawer');
   const skinTab = bevelBtn('SKIN');
@@ -287,6 +314,7 @@ export function createMenuShell(opts) {
   viewMenu.appendChild(skinDrawer);
   viewMenu.appendChild(bottomLeft);
   viewMenu.appendChild(bottomRight);
+  viewMenu.appendChild(settingsPanel);
 
   // —— Browser ——
   const browserHeader = el('div', 'shell-panel shell-header', 'YOU.ALONE');
@@ -939,6 +967,34 @@ export function createMenuShell(opts) {
 
   btnEditor.addEventListener('click', () => {
     if (typeof opts.onEditor === 'function') opts.onEditor();
+  });
+
+  function syncSettingsPanel() {
+    settingsNameInput.value = nameInput.value;
+    settingsAudioBtn.textContent = btnMute.textContent;
+  }
+
+  btnSettings.addEventListener('click', () => {
+    settingsPanel.hidden = !settingsPanel.hidden;
+    if (!settingsPanel.hidden) {
+      syncSettingsPanel();
+      settingsNameInput.focus();
+      settingsNameInput.select();
+    }
+  });
+
+  settingsCloseBtn.addEventListener('click', () => {
+    settingsPanel.hidden = true;
+  });
+
+  settingsNameInput.addEventListener('input', () => {
+    nameInput.value = settingsNameInput.value;
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+
+  settingsAudioBtn.addEventListener('click', () => {
+    btnMute.click();
+    settingsAudioBtn.textContent = btnMute.textContent;
   });
 
   for (let c = 0; c < cols.length; c++) {
