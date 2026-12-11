@@ -585,6 +585,9 @@ async function confirmDiscardIfDirty(actionLabel) {
   );
 }
 
+// Craft recipes are NOT exported from here: per-record editorCraft set in
+// the panel rides inside the record JSON (Export JSON / Save). The game
+// derives its craft catalog from editorCraft in registry.js.
 function packagedExportText(forceBake) {
   const text = exportMapText(state.doc, { forceBake: !!forceBake });
   try {
@@ -2453,7 +2456,18 @@ function enterEditor() {
     });
 }
 
+/** Fixed 1280x720 stage, scaled DOWN only — mirrors fitStage() in js/main.js. */
+function fitEditorStage() {
+  const stage = document.getElementById('editor-stage');
+  if (!stage) return;
+  const s = Math.min(1, innerWidth / 1280, innerHeight / 720);
+  stage.style.transform =
+    'translate(' + -640 * s + 'px, ' + -360 * s + 'px) scale(' + s + ')';
+}
+
 function boot() {
+  fitEditorStage();
+  addEventListener('resize', fitEditorStage);
   // Field help targets #editor-field-help in the left Trail tray.
   if (typeof window !== 'undefined') {
     window.__editorSetFieldHelp = setFieldHelp;

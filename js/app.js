@@ -855,12 +855,99 @@ export function createApp(dom) {
   hub.setAppState(AppState.BOOT);
   hub.setLoadingTitle('Booting TheDDOS');
 
+  // --- Dev Screen Switcher (js/dev/devToolbar.js) ---------------------------
+  // Drives the REAL AppState + panels setters so the Visual Editor previews
+  // the live layout. Returns false when boot is not ready yet.
+  function devFindBlock(pred) {
+    const blocks = state.match && state.match.blocks;
+    if (!blocks) return null;
+    for (let i = 0; i < blocks.length; i++) {
+      const b = blocks[i];
+      if (b && b.alive !== false && pred(b)) return b;
+    }
+    return null;
+  }
+
+  async function devEnsurePlaying() {
+    if (state.appState === AppState.PLAYING && state.match) return true;
+    if (state.match) {
+      // Match alive but screen switched away (e.g. Loading preview) —
+      // restore the playing screen without a reload.
+      screens.menu.hidden = true;
+      screens.menu.classList.remove('is-active');
+      screens.loading.hidden = true;
+      screens.loading.classList.remove('is-active');
+      screens.playing.hidden = false;
+      screens.playing.classList.add('is-active');
+      hub.setAppState(AppState.PLAYING);
+      hub.startLoop();
+      return state.appState === AppState.PLAYING;
+    }
+    if (!state.bootReady || state.loadingLocked) return false;
+    await startMatch({ restore: false });
+    return state.appState === AppState.PLAYING;
+  }
+
+  async function devShowScreen(kind) {
+    const panels = state.panels;
+    switch (kind) {
+      case 'loading':
+        hub.stopLoop();
+        hub.setAppState(AppState.LOADING);
+        hub.setLoadingTitle('Loading (dev preview)');
+        hub.reportLoadProgress(65, 'Dev preview — loading screen');
+        if (loadingUi) loadingUi.showMain();
+        return true;
+      case 'menu':
+        hub.enterMenu();
+        return true;
+      case 'hub':
+        if (!(await devEnsurePlaying())) return false;
+        if (panels) panels.close();
+        return true;
+      case 'craft':
+        if (!(await devEnsurePlaying())) return false;
+        if (panels) panels.openCraft();
+        return true;
+      case 'gen': {
+        if (!(await devEnsurePlaying())) return false;
+        const gen = devFindBlock((b) => b.isGen && b.genRate);
+        const base = devFindBlock((b) => b.isDefeatCondition);
+        if (panels && gen) panels.openReceive({ type: 'receive-gen', blockId: gen.id });
+        else if (panels && base) panels.openReceive({ type: 'receive-base', blockId: base.id });
+        else if (playerUi) {
+          // No gen/base placed yet — show the panel shell (CSS preview).
+          playerUi.setGenOpen(true, { type: 'receive-gen', blockId: null });
+          if (playerUi.syncGenPanel) playerUi.syncGenPanel(null);
+          if (state.input) state.input.setUiBlocked(true);
+        }
+        return true;
+      }
+      case 'upgrade': {
+        if (!(await devEnsurePlaying())) return false;
+        const factory = devFindBlock((b) => b.isFactory);
+        if (panels && factory && state.match) {
+          // Real flow: sim sets pendingUi, panels.consumePendingUi opens it.
+          state.match.pendingUi = { type: 'upgrade', blockId: factory.id };
+          panels.consumePendingUi(state.match);
+        } else if (playerUi) {
+          playerUi.setUpgradeOpen(true, factory ? { blockId: factory.id } : {});
+          if (state.input) state.input.setUiBlocked(true);
+        }
+        return true;
+      }
+      default:
+        return false;
+    }
+  }
+
   return {
     state,
     boot,
     startMatch,
     forceResult,
     enterMenu: hub.enterMenu,
+    devShowScreen,
     PATH_SIZE,
   };
 }

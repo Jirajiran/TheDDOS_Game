@@ -30,7 +30,7 @@ import {
 import { getActiveSlot, isWeaponSlot } from '../player/inventory.js';
 import { isMeleeSwingOpen } from '../combat/meleeTools.js';
 import { getBtnActionArmPoses } from './weaponBtnArt.js';
-import { readSvgText } from '../assets/readSvgText.js';
+import { fetchSvgTextCached } from '../assets/svgTextCache.js';
 import {
   ART_POOL_PIXEL,
   artPoolKeyLayer,
@@ -254,6 +254,28 @@ export function isUnitVisualReady() {
   return _ready;
 }
 
+/** SVG text currently baked (catalog source check — see ensureThemeArt). */
+export function getUnitVisualSvgText() {
+  return _svgText;
+}
+
+/**
+ * Parsed-document cache keyed by SVG text. Bake helpers used to re-parse
+ * the whole (~230KB) catalog on every layer/arm bake; the parsed doc is
+ * read-only here (every caller clones nodes before mutating them).
+ */
+const _parsedDocCache = new Map();
+function getParsedDoc(text) {
+  if (!text) return null;
+  let doc = _parsedDocCache.get(text);
+  if (!doc) {
+    doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+    if (_parsedDocCache.size >= 4) _parsedDocCache.clear();
+    _parsedDocCache.set(text, doc);
+  }
+  return doc;
+}
+
 export function menuSkinToGroupId(menuSkinId) {
   return MENU_SKIN_TO_GROUP[menuSkinId] || 'Default_skin_1';
 }
@@ -353,10 +375,19 @@ function loadArmPoses(doc) {
   applyBtnActionArmPoses();
 }
 
-/** Btn.svg Action_* arm matrices replace the Unit_Template alias once loaded. */
+let _appliedBtnPoses = null;
+
+/**
+ * Btn.svg Action_* arm matrices replace the Unit_Template alias once loaded.
+ * Guarded by object identity: weaponBtnArt replaces its pose map wholesale
+ * when its preload finishes, so re-applying the same map is a no-op.
+ * (Previously called from the per-frame tick — it rewrote every pose entry
+ * on every unit every frame for identical data.)
+ */
 function applyBtnActionArmPoses() {
   const poses = getBtnActionArmPoses();
-  if (!poses) return;
+  if (!poses || poses === _appliedBtnPoses) return;
+  _appliedBtnPoses = poses;
   const actions = Object.keys(poses);
   for (let i = 0; i < actions.length; i++) {
     const action = actions[i];
@@ -450,7 +481,7 @@ async function ensureLayerImage(skinGroupId, kind) {
   if (_pending.has(key)) return _pending.get(key);
 
   const p = (async () => {
-    const doc = new DOMParser().parseFromString(_svgText, 'image/svg+xml');
+    const doc = getParsedDoc(_svgText);
     const parts =
       parseCustomUnitSkinKey(skinGroupId) ||
       resolvePartsFromSkinGroupId(skinGroupId);
@@ -580,7 +611,7 @@ async function ensureArmImage(skinGroupId, which) {
   if (_pending.has(key)) return _pending.get(key);
 
   const p = (async () => {
-    const doc = new DOMParser().parseFromString(_svgText, 'image/svg+xml');
+    const doc = getParsedDoc(_svgText);
     const parts =
       parseCustomUnitSkinKey(skinGroupId) ||
       resolvePartsFromSkinGroupId(skinGroupId);
@@ -652,7 +683,7 @@ async function ensureVestArmImage(vestGroupId, which) {
   if (_pending.has(key)) return _pending.get(key);
 
   const p = (async () => {
-    const doc = new DOMParser().parseFromString(_svgText, 'image/svg+xml');
+    const doc = getParsedDoc(_svgText);
     const vest = doc.getElementById(vestGroupId);
     // Pieces only — never bake the vest pack shell (old catalog offset).
     const armEl = findArmChild(vest, which);
@@ -692,7 +723,7 @@ async function ensureWornTopImage(topGroupId) {
       _layerCache.set(key, null);
       return null;
     }
-    const doc = new DOMParser().parseFromString(_svgText, 'image/svg+xml');
+    const doc = getParsedDoc(_svgText);
     const src = doc.getElementById(topGroupId);
     if (!src) {
       _layerCache.set(key, null);
@@ -728,13 +759,10 @@ function wrapItemHoldSvg(inner, vb, px) {
 async function ensureItemHoldText() {
   if (_itemHoldText) return true;
   try {
-    const res = await fetch(ITEM_HOLD_FILE() + '?v=20261126a', { cache: 'no-cache' });
-    if (!res.ok) {
-      console.warn(`[unitVisual] ItemHold SVG request failed (${res.status})`);
-      return false;
-    }
-    _itemHoldText = await readSvgText(res, ITEM_HOLD_FILE());
-    const doc = new DOMParser().parseFromString(_itemHoldText, 'image/svg+xml');
+    _itemHoldText = await fetchSvgTextCached(ITEM_HOLD_FILE() + '?v=20261126a', {
+      source: ITEM_HOLD_FILE(),
+    });
+    const doc = getParsedDoc(_itemHoldText);
     const defs = doc.querySelector('defs');
     _itemHoldDefsHtml = defs ? defs.innerHTML : '';
     return true;
@@ -756,7 +784,7 @@ async function ensureWornShieldImage(shieldGroupId) {
       _layerCache.set(key, null);
       return null;
     }
-    const doc = new DOMParser().parseFromString(_itemHoldText, 'image/svg+xml');
+    const doc = getParsedDoc(_itemHoldText);
     const src = doc.getElementById(shieldGroupId);
     if (!src) {
       _layerCache.set(key, null);
@@ -876,7 +904,7 @@ export async function ensureIdleComposite(skinGroupId) {
       _layerCache.set(key, body || null);
       return body || null;
     }
-    const doc = new DOMParser().parseFromString(_svgText, 'image/svg+xml');
+    const doc = getParsedDoc(_svgText);
     const resolved = resolvePreviewArtGroupId(skinGroupId) || skinGroupId;
     const src = doc.getElementById(resolved) || doc.getElementById(skinGroupId);
     if (!src) {
@@ -964,6 +992,7 @@ export async function initUnitVisualFromSvgText(svgText, onProgress) {
   _armCache.clear();
   _pending.clear();
   _armPoses.clear();
+  _appliedBtnPoses = null;
   setGameplayArtPool(new Map());
   _ready = false;
   if (!_svgText) return false;

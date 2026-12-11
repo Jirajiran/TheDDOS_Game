@@ -14,6 +14,25 @@ body {
   place-items: center;
 }
 
+/* Fixed 1280x720 stage — same contract as the game (#app in css/main.css):
+   js/editor/main.js fitEditorStage() scales DOWN only, never up.
+   --stage-width/--stage-height were previously undefined (screens fell
+   back to auto size); they now resolve to the stage box inside #editor-stage. */
+#editor-stage {
+  --stage-width: 1280px;
+  --stage-height: 720px;
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1280px;
+  height: 720px;
+  aspect-ratio: 16 / 9;
+  overflow: hidden;
+  transform: translate(-50%, -50%);
+  transform-origin: 0 0;
+  flex: none;
+}
+
 button,
 input,
 select {
@@ -2643,6 +2662,18 @@ button.editor-btn-danger:hover:not(:disabled),
   background: #5c1c24;
   border-color: #e05252;
   color: #ffd0d0;
+}
+
+/* Text remove buttons (craft ingredient rows) — full row height, never clipped by neighbors. */
+button.editor-btn-danger.is-remove-text {
+  flex: 0 0 auto;
+  width: auto;
+  min-width: 4.2rem;
+  height: auto;
+  align-self: stretch;
+  padding: 6px 10px;
+  font-size: 12px;
+  white-space: nowrap;
 }
 
 .editor-settings button.is-delete-record {

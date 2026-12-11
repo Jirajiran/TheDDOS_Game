@@ -33,6 +33,12 @@ export function isSkipLoadEnabled() {
     const hash = new URLSearchParams(String(window.location.hash || '').replace(/^#\/?/, '').split('#')[0]);
     if (paramEnabled(hash.get('skip')) || paramEnabled(hash.get('dev'))) return true;
 
+    // Editor/webview contexts (Zaemit preview: file:, vscode-webview:, ...)
+    // never sit through preload — the point there is pointing at the DOM.
+    // Explicit ?skip=0 above still wins over this auto-skip.
+    const proto = (window.location && window.location.protocol) || '';
+    if (proto && !/^https?:$/.test(proto)) return true;
+
     return window.localStorage && window.localStorage.getItem('skip_load') === '1';
   } catch (_) {
     return false;

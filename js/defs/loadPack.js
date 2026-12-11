@@ -12,9 +12,17 @@ import { installAudioPack } from '../audio/sfx.js';
 export const PACK_BASE = 'data/pack/';
 
 async function fetchJson(url) {
-  const res = await fetch(url, { cache: 'no-cache' });
-  if (!res.ok) throw new Error(`pack fetch ${url} → ${res.status}`);
-  return res.json();
+  // Bounded: a blocked/hanging fetch (editor webview) must not stall boot
+  // forever — boot soft-fails on timeout in editor/blocked contexts.
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 5000);
+  try {
+    const res = await fetch(url, { cache: 'no-cache', signal: ctrl.signal });
+    if (!res.ok) throw new Error(`pack fetch ${url} → ${res.status}`);
+    return await res.json();
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 /**
@@ -37,7 +45,6 @@ export async function loadDefinitionPack(opts = {}) {
       skills: PACK_BASE + (files.skills || 'skills.json'),
       weaponUpgrades:
         PACK_BASE + (files.weaponUpgrades || 'weapon_upgrades.json'),
-      craft: PACK_BASE + (files.craft || 'craft.json'),
       units: PACK_BASE + (files.units || 'units.json'),
       day: PACK_BASE + (files.day || 'day.json'),
       rules: PACK_BASE + (files.rules || 'rules.json'),
@@ -70,6 +77,16 @@ export async function loadDefinitionPack(opts = {}) {
       return { ok: false, fromJson: false, error: msg };
     }
 
+    // craft.json is optional now: recipes come from per-record editorCraft
+    // in Editor (registry derives them). Only its categories are read, and
+    // a missing file must not fail boot.
+    let craftData = null;
+    try {
+      craftData = await fetchJson(PACK_BASE + (files.craft || 'craft.json'));
+    } catch (_) {
+      craftData = null;
+    }
+
     const byKey = Object.create(null);
     for (let i = 0; i < results.length; i++) {
       byKey[results[i].key] = results[i].data;
@@ -84,7 +101,7 @@ export async function loadDefinitionPack(opts = {}) {
       items: byKey.items,
       skills: byKey.skills,
       weaponUpgrades: byKey.weaponUpgrades,
-      craft: byKey.craft,
+      craft: craftData,
       units: byKey.units,
       day: byKey.day,
       rules: byKey.rules,

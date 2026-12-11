@@ -2850,7 +2850,7 @@ function renderSheet(body, api, doc, map, selectedKey) {
   prependSettingsHeader(body, 'Unit', ctx, record, selectedKey);
   appendDivider(body);
   renderRecord(body, record, shape, ctx);
-  renderDropsAndEconomy(body, api, doc, record, selectedKey, { craft: false });
+  renderDropsAndEconomy(body, api, doc, record, selectedKey, { craft: true });
 }
 
 function showsCraft(selectedKey, record) {
@@ -3148,14 +3148,19 @@ function renderCraft(body, api, doc, record, opts) {
     count.setAttribute('aria-label', 'Count');
     line.appendChild(field('', pick, 'is-grow'));
     line.appendChild(field('', count, 'is-short'));
-    line.appendChild(
-      xButton('Remove ingredient', () => {
-        const state = editorCraftOf(record);
-        state.rows.splice(i, 1);
-        api.touch();
-        renderPanel(api.panelRoot(), api);
-      })
-    );
+    const removeBtn = document.createElement('button');
+    removeBtn.type = 'button';
+    removeBtn.className = 'editor-btn-danger is-remove-text';
+    removeBtn.textContent = '× Remove';
+    removeBtn.title = 'Remove ingredient';
+    removeBtn.setAttribute('aria-label', 'Remove ingredient');
+    removeBtn.addEventListener('click', () => {
+      const state = editorCraftOf(record);
+      state.rows.splice(i, 1);
+      api.touch();
+      renderPanel(api.panelRoot(), api);
+    });
+    line.appendChild(removeBtn);
     box.appendChild(line);
   }
   const add = document.createElement('button');
@@ -3477,6 +3482,14 @@ function previewFor(api, key, record, opts) {
     ) {
       return structurePoolPreview(api, record, onReady);
     }
+    // Remaining categories (Material, Consumable, Tool, ...): live-preview
+    // the authored icon instead of falling through to a bare color swatch.
+    const iconId =
+      (record && typeof record.iconId === 'string' && record.iconId.trim()) || '';
+    const artId =
+      (record && typeof record.artId === 'string' && record.artId.trim()) || '';
+    if (iconId) return artGroupPoolPreview(api, iconId, record, onReady);
+    if (artId) return artGroupPoolPreview(api, artId, record, onReady);
   }
   return colorPreview(recordSwatch(record));
 }

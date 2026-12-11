@@ -9,12 +9,16 @@ import {
   loadThemesManifest,
   setActiveTheme,
 } from '../assets/closedCatalog.js';
-import { initUnitVisualFromSvgText, isUnitVisualReady } from '../view/unitVisual.js';
+import {
+  getUnitVisualSvgText,
+  initUnitVisualFromSvgText,
+  isUnitVisualReady,
+} from '../view/unitVisual.js';
 import { preloadBlockArt } from '../view/blockArt.js';
 import { preloadVehicleArt } from '../view/vehicleArt.js';
 import { preloadEquipArtCache } from '../view/cosmetics.js';
 import { loadUiThemeCatalog } from '../ui/themeLoader.js';
-import { readSvgText } from '../assets/readSvgText.js';
+import { fetchSvgTextCached } from '../assets/svgTextCache.js';
 
 /**
  * @param {{
@@ -28,20 +32,29 @@ export async function ensureThemeArtReady(opts = {}) {
   await loadThemesManifest();
   if (opts.themeId) setActiveTheme(opts.themeId);
 
-  if (!opts.force && isUnitVisualReady()) {
-    report(100, 'Theme art ready');
-    return { ok: true, reused: true };
-  }
-
   report(10, 'Theme catalogs…');
   const url = UNIT_TEMPLATE_FILE();
-  const res = await fetch(url, { cache: 'no-cache' });
-  if (!res.ok) {
-    throw new Error(`Theme unit catalog missing: ${url} (${res.status})`);
+  // Cached per session: the menu preload and weaponBtnArt pose read share
+  // this text instead of re-downloading the catalog on every match entry.
+  let text;
+  try {
+    text = await fetchSvgTextCached(url, {
+      force: !!opts.force,
+      source: `Theme unit catalog: ${url}`,
+    });
+  } catch (err) {
+    throw new Error(`Theme unit catalog missing: ${url} (${err.message})`);
   }
-  const text = await readSvgText(res, url);
   if (text.indexOf('<svg') < 0) {
     throw new Error('Theme unit catalog is not SVG: ' + url);
+  }
+
+  // Reuse only when the baked source IS this theme catalog. A legacy
+  // Unit_Template.svg bake (menu preload) must never satisfy Theme art —
+  // the parts-based bake expects Unit_Catalog group ids (Asset_Body_*).
+  if (!opts.force && isUnitVisualReady() && getUnitVisualSvgText() === text) {
+    report(100, 'Theme art ready');
+    return { ok: true, reused: true };
   }
 
   report(40, 'Baking unit visuals…');

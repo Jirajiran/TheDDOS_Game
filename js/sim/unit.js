@@ -10,8 +10,14 @@ import {
   TURRET_DOGPILE_K,
   deriveCollisionLayer,
   getSenseRadiusPx,
+  getUnitArchetype,
   getWeaponDef,
 } from '../config.js';
+import {
+  applyEffectiveArchetypeToUnit,
+  resolveEffectiveArchetype,
+} from '../ai/archetypes.js';
+import { claimAreaOrder } from './areaOrders.js';
 import { playerTeamId } from '../defs/teams.js';
 import {
   advanceUnitAlongChain,
@@ -30,6 +36,7 @@ import {
   equipShieldOnUnit,
   ejectBrokenWearShield,
   getArmorDamageReduction,
+  readLoadoutOrders,
 } from '../player/inventory.js';
 import {
   ensureMeleeSwing,
@@ -38,6 +45,7 @@ import {
   ensureUnitMorale,
   getPassiveDamageReduction,
   noteMoralePressure,
+  seedMoraleFromArchetype,
 } from '../combat/morale.js';
 import {
   resolveUnitVsOccupancy,
@@ -316,6 +324,138 @@ export function spawnPlayer(match) {
   match.cameraFreeFly = false;
   match.respawnTimer = 0;
   match.cameraSnapPending = true;
+  registerSenseUnit(match, u);
+  return u;
+}
+
+/**
+ * Spawn a bought/crafted ally unit next to the player (Unit craft recipes).
+ * Field init mirrors sim/wave.js spawnRows, on the player team.
+ * Returns the unit or null when the pool/archetype is unavailable.
+ */
+export function spawnCraftedUnit(match, unitId) {
+  if (!match || !match.pools || !unitId) return null;
+  const pack = getBalancePack();
+  const archetype = getUnitArchetype(unitId);
+  if (!archetype) return null;
+  const u = acquireUnit(match.pools);
+  if (!u) return null;
+  const orders = readLoadoutOrders(
+    archetype.startingLoadout,
+    archetype.currentSlot
+  );
+  const weaponId = orders.weaponId;
+  const hpLo = archetype.hpRange ? archetype.hpRange[0] : pack.enemyMaxHp;
+  const hpHi = archetype.hpRange ? archetype.hpRange[1] : pack.enemyMaxHp + 4;
+  const sizeScale =
+    archetype.sizeScale || (archetype.isBoss ? 1.5 : 1) || 1;
+  const team = playerTeamId(match, GAME_PACK && GAME_PACK.teams);
+  u.active = true;
+  u.typeId = 2;
+  u.team = team;
+  u.role = 'enemy';
+  u.collisionLayer = deriveCollisionLayer({ team, role: 'enemy' });
+  u.pierceCost = 1;
+  u.skinGroupId = skinGroupIdFromSheet(archetype);
+  u.visualAction = UNIT_VISUAL_ACTIONS.idle;
+  u.visualActionPrev = UNIT_VISUAL_ACTIONS.idle;
+  u.visualActionT = 0;
+  u.armTweenT = 0;
+  u.armTweenDur = 0;
+  u.archetypeId = archetype.id || unitId;
+  u.isBoss = !!archetype.isBoss;
+  u.sizeScale = sizeScale;
+  u.maxHp = Math.max(1, Math.round((hpLo + hpHi) / 2));
+  u.hp = u.maxHp;
+  u.speed =
+    archetype.speed != null && Number(archetype.speed) > 0
+      ? Number(archetype.speed)
+      : pack.enemySpeed * (u.isBoss ? 0.85 : 1);
+  {
+    let pri = archetype.priorityScore != null ? Number(archetype.priorityScore) : 5;
+    if (!isFinite(pri)) pri = 5;
+    u.priorityScore = Math.max(1, Math.min(10, Math.round(pri)));
+  }
+  u.radius = Math.round((pack.enemyRadius || 16) * sizeScale);
+  u.armorType = archetype.armorType || pack.enemyArmorType;
+  u.meleeMultiplier = archetype.meleeMultiplier || 1;
+  const flags = archetype.behaviorFlags || archetype.aiBehavior || {};
+  u.retreatHpRatio =
+    typeof flags.retreatHpRatio === 'number'
+      ? flags.retreatHpRatio
+      : pack.enemyRetreatHpRatio;
+  u.weaponId = weaponId;
+  if (weaponId) {
+    Object.assign(u, createAmmoState(weaponId));
+    u.mags = Math.max(u.mags, 2);
+  } else {
+    u.ammoInMag = 0;
+    u.mags = 0;
+  }
+  const anchor =
+    getPlayerUnit(match) ||
+    (match.pools.units[match.playerUnitId] && match.pools.units[match.playerUnitId].active
+      ? match.pools.units[match.playerUnitId]
+      : null);
+  const ax = anchor ? anchor.x : match.base ? match.base.x + match.base.w / 2 : 640;
+  const ay = anchor ? anchor.y : match.base ? match.base.y + match.base.h / 2 : 360;
+  const ang = (u.id * 2.399963) % (Math.PI * 2);
+  const dist = Math.max(48, (anchor ? anchor.radius || 16 : 16) + (u.radius || 16) + 8);
+  u.x = ax + Math.cos(ang) * dist;
+  u.y = ay + Math.sin(ang) * dist;
+  u.vx = 0;
+  u.vy = 0;
+  u.facingRad = 0;
+  u.aimRad = 0;
+  u.targetAimRad = 0;
+  u.targetFacingRad = 0;
+  u.fireCooldown = 0;
+  u.aiStage = 'approach';
+  u.aiStrafeSign = u.id % 2 === 0 ? 1 : -1;
+  u.aiStrafeTimer = 0.4;
+  u.attackBlockId = -1;
+  u.combatTargetKind = null;
+  u.combatTargetId = -1;
+  u.combatLockTimer = 0;
+  u.aggroChase = false;
+  u.aggroBlockId = -1;
+  u.localGeneral = !!archetype.isLocalGeneral;
+  u.steeringUsed = 0;
+  u.steeringBudgetMax = AI_LOCAL_PATH.steeringBudgetMax;
+  u.skillIds = archetype.activeSkills || [];
+  seedMoraleFromArchetype(u, archetype);
+  seedShieldFromArchetype(u, archetype);
+  ensureUnitSkills(u);
+  ensureMeleeSwing(u);
+  ensureBlackboardStub(u);
+  u.skillSpeedMult = 1;
+  u.tauntTimer = 0;
+  u.tauntedById = -1;
+  u.activeArmorId = null;
+  u.activeArmorTopId = null;
+  u.activeArmorVestId = null;
+  u.activeShieldId = null;
+  if (orders.armorTopId) equipArmorOnUnit(u, orders.armorTopId);
+  if (orders.armorVestId || orders.armorId) {
+    equipArmorOnUnit(u, orders.armorVestId || orders.armorId);
+  }
+  if (orders.shieldId) equipShieldOnUnit(u, orders.shieldId);
+  ensureUnitWearVisuals(u);
+  u.hasPlacementSkill = !!archetype.hasPlacementSkill;
+  u.inventory = null;
+  u.activeHotbar = orders.currentSlot || 0;
+  u.areaOrder = null;
+  u._burstTimer = 0;
+  u._flankTimer = 0;
+  u._archetypePhaseKey = null;
+  const effective = resolveEffectiveArchetype(u, u.archetypeId);
+  if (effective) {
+    applyEffectiveArchetypeToUnit(u, effective, { syncWeapon: false });
+    ensureUnitSkills(u);
+  }
+  u.weaponId = weaponId;
+  claimAreaOrder(u);
+  if (match.world) clampUnitInWorld(u, match.world);
   registerSenseUnit(match, u);
   return u;
 }

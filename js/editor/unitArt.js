@@ -2054,7 +2054,16 @@ function schedulePoolBake(pool, key, onReady, bakeFn, bakeOpts) {
 }
 
 /** Single closed art group → pixel (Block / Shield / Vest piece alone). */
-/** Icon_Catalog groups use Icon_Red_* plate instead of SizeView / 1280×720 artboard. */
+/**
+ * Icon_Catalog groups carry an Icon_Red_* red frame: the authored 1:1
+ * window the art must stay inside. Normalize the clone so the plate center
+ * lands on origin and clip to the plate rect. The plate is real art
+ * (filled background behind the weapon) and stays painted.
+ * NOTE: plate.getBBox() excludes the plate's own transform, so the plate
+ * rect must go through getCTM (plate → viewport → clone-parent space) —
+ * reading raw bbox/translate put the clip in the wrong square and the
+ * preview came out blank.
+ */
 function normalizeIconClone(clone) {
   if (!clone) return clone;
   clone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
@@ -2077,17 +2086,56 @@ function normalizeIconClone(clone) {
   let cx = 0;
   let cy = 0;
   let side = 64;
+  let clipped = false;
   try {
-    const target = plate || clone;
-    const bb = target.getBBox();
-    if (bb && (bb.width > 0 || bb.height > 0)) {
-      cx = bb.x + bb.width * 0.5;
-      cy = bb.y + bb.height * 0.5;
-      side = Math.max(bb.width, bb.height, 1);
-    } else if (plate) {
-      const off = readTransformTranslate(plate.getAttribute('transform'));
-      cx = off.x;
-      cy = off.y;
+    if (plate) {
+      const bb = plate.getBBox();
+      const toViewport = plate.getCTM();
+      const fromViewport = clone.getCTM().inverse();
+      const corners = [
+        [bb.x, bb.y],
+        [bb.x + bb.width, bb.y],
+        [bb.x, bb.y + bb.height],
+        [bb.x + bb.width, bb.y + bb.height],
+      ].map(([x, y]) => {
+        const p = new DOMPoint(x, y).matrixTransform(toViewport).matrixTransform(fromViewport);
+        return [p.x, p.y];
+      });
+      const xs = corners.map((c) => c[0]);
+      const ys = corners.map((c) => c[1]);
+      const minX = Math.min.apply(null, xs);
+      const minY = Math.min.apply(null, ys);
+      const pw = Math.max.apply(null, xs) - minX;
+      const ph = Math.max.apply(null, ys) - minY;
+      cx = minX + pw * 0.5;
+      cy = minY + ph * 0.5;
+      side = Math.max(pw, ph, 1);
+      // Clip in clone-LOCAL space (before the recentering transform below):
+      // userSpaceOnUse clip-path coordinates are taken in the element's own
+      // user space, i.e. the space its children are expressed in.
+      const clipId = 'iconClip_' + Math.random().toString(36).slice(2, 10);
+      const defs = document.createElementNS(SVG_NS, 'defs');
+      const clip = document.createElementNS(SVG_NS, 'clipPath');
+      clip.setAttribute('id', clipId);
+      const rect = document.createElementNS(SVG_NS, 'rect');
+      rect.setAttribute('x', String(minX));
+      rect.setAttribute('y', String(minY));
+      rect.setAttribute('width', String(side));
+      rect.setAttribute('height', String(side));
+      clip.appendChild(rect);
+      defs.appendChild(clip);
+      clone.insertBefore(defs, clone.firstChild);
+      clone.setAttribute('clip-path', 'url(#' + clipId + ')');
+      clipped = true;
+      // Icon_Red_* is real art (filled plate behind the weapon) — keep it
+      // painting under Art_*; the clip above bounds overflow to the plate.
+    } else {
+      const bb = clone.getBBox();
+      if (bb && (bb.width > 0 || bb.height > 0)) {
+        cx = bb.x + bb.width * 0.5;
+        cy = bb.y + bb.height * 0.5;
+        side = Math.max(bb.width, bb.height, 1);
+      }
     }
   } catch (_) {
     if (plate) {
@@ -2097,36 +2145,12 @@ function normalizeIconClone(clone) {
     }
   }
   clone.setAttribute('transform', 'matrix(1,0,0,1,' + -cx + ',' + -cy + ')');
-  // Clip to the tight plate/content square so art never bleeds outside the icon box.
-  const clipId = 'iconClip_' + Math.abs((cx * 1000) | 0) + '_' + ((side * 10) | 0);
-  let defs = svg.querySelector('defs');
-  if (!defs) {
-    defs = document.createElementNS(SVG_NS, 'defs');
-    svg.insertBefore(defs, svg.firstChild);
-  }
-  const clip = document.createElementNS(SVG_NS, 'clipPath');
-  clip.setAttribute('id', clipId);
-  const rect = document.createElementNS(SVG_NS, 'rect');
-  const half = side * 0.5;
-  rect.setAttribute('x', String(-half));
-  rect.setAttribute('y', String(-half));
-  rect.setAttribute('width', String(side));
-  rect.setAttribute('height', String(side));
-  clip.appendChild(rect);
-  defs.appendChild(clip);
-  clone.setAttribute('clip-path', 'url(#' + clipId + ')');
   // Stash metrics for measureMountedArt / raster when SizeView is absent.
   clone.setAttribute('data-icon-cx', '0');
   clone.setAttribute('data-icon-cy', '0');
   clone.setAttribute('data-icon-side', String(side));
+  clone.setAttribute('data-icon-clipped', clipped ? '1' : '0');
   if (svg.contains(clone)) svg.removeChild(clone);
-  // Keep clipPath defs with the clone via a sibling defs? clip-path url needs defs in final SVG.
-  // Move defs onto clone as first child so raster mountPreviewSvg still resolves the clip.
-  if (defs && defs.childNodes.length) {
-    const keepDefs = document.createElementNS(SVG_NS, 'defs');
-    while (defs.firstChild) keepDefs.appendChild(defs.firstChild);
-    clone.insertBefore(keepDefs, clone.firstChild);
-  }
   svg.remove();
   return clone;
 }
@@ -2208,6 +2232,8 @@ export function ensureStructurePoolEntry(pack, doc, itemRecord, onReady, opts) {
 
         const sv = measureSizeViewBox(blockParsed, resolved);
 
+        let glyphIsFootprintSized = false;
+
         if (sv && typeof sv === 'string') {
 
           const parts = sv.split(/\s+/).map(Number);
@@ -2222,6 +2248,20 @@ export function ensureStructurePoolEntry(pack, doc, itemRecord, onReady, opts) {
 
             sizeSide = Math.max(uw / fp.w, uh / fp.h, 1);
 
+            // Absolute anchor: one block cell is 64 SizeView units. A glyph
+            // spanning >= 64×min(footprint) is already authored at full
+            // footprint size (Block_Base: 192 = 3×64) — never scale it up.
+
+            const minSpan = Math.min(uw, uh);
+            const smallestFoot = Math.min(
+              Math.max(1, fp.w | 0),
+              Math.max(1, fp.h | 0)
+            );
+            if (smallestFoot > 1 && minSpan >= 64 * smallestFoot * 0.75) {
+              glyphIsFootprintSized = true;
+              sizeSide = Math.max(minSpan / smallestFoot, 1);
+            }
+
           }
 
         }
@@ -2232,7 +2272,7 @@ export function ensureStructurePoolEntry(pack, doc, itemRecord, onReady, opts) {
         hideMeasures(block);
 
         // Single SizeView art + footprint W×H → scale the art (not only the collider frame).
-        if (svCount <= 1 && (fp.w > 1 || fp.h > 1)) {
+        if (svCount <= 1 && (fp.w > 1 || fp.h > 1) && !glyphIsFootprintSized) {
           nodes.push(wrapScaledXY([block], fp.w, fp.h, 0, 0));
           pivots = pivots.map((p) => ({
             x: p.x * fp.w,
@@ -3475,7 +3515,38 @@ function measureMountedArt(parsed, nodes, sizeViewGroupId, extraDefs, footprint)
 
     // Only invent expansion when art has a single SizeView but pack footprint is larger.
 
-    if (probe.count <= 1 && footprint) {
+    // ...unless that single SizeView is ALREADY authored at the full
+    // footprint size (Block_Base: one 192×192 SizeView glyph = 3×3 cells).
+    // Multiplying again frames it as 9×9, shrinking the art to 1/3 and
+    // shifting the placement anchor. Absolute anchor: one block cell is
+    // 64 SizeView units, so a footprint-authored glyph spans
+    // >= 64 × min(footprint) — never expand those. (cellSide cannot be
+    // the yardstick here: for a footprint glyph it IS the glyph size.)
+
+    const glyphIsFootprintSized =
+      probe.count <= 1 &&
+      footprint &&
+      Math.min(
+        (footprint.w != null ? footprint.w : 1) | 0,
+        (footprint.h != null ? footprint.h : 1) | 0
+      ) > 1 &&
+      Math.min(footCell.w, footCell.h) >=
+        Math.min(
+          (footprint.w != null ? footprint.w : 1) | 0,
+          (footprint.h != null ? footprint.h : 1) | 0
+        ) *
+          64 *
+          0.75;
+
+    if (glyphIsFootprintSized) {
+      // One cell = union span / footprint (not the whole glyph), so the
+      // preview grid + placement treat the glyph as fw×fh blocks of 64.
+      const fw = Math.max(1, (footprint.w != null ? footprint.w : 1) | 0);
+      const fh = Math.max(1, (footprint.h != null ? footprint.h : 1) | 0);
+      cellSide = Math.max(footCell.w / fw, footCell.h / fh, 1);
+    }
+
+    if (probe.count <= 1 && footprint && !glyphIsFootprintSized) {
 
       const one = {
 
@@ -3534,6 +3605,23 @@ function measureMountedArt(parsed, nodes, sizeViewGroupId, extraDefs, footprint)
   }
 
 
+
+  // Icon_* normalized clones are already recentered on the Icon_Red plate
+  // center (normalizeIconClone sets transform -cx,-cy + data-icon-side).
+  // The SizeView/Icon_Red probe above measures a RAW clone in catalog
+  // coordinates, so its union/cx/cy point at the wrong square and the
+  // raster comes out blank. Frame icons strictly by the plate itself.
+  if (iconSide > 0) {
+    cx = 0;
+    cy = 0;
+    cellSide = iconSide;
+    footCell = {
+      x: -iconSide / 2,
+      y: -iconSide / 2,
+      w: iconSide,
+      h: iconSide,
+    };
+  }
 
   // Frame = SizeView footprint square; overflow expands symmetrically in whole cells
   // so Art bake + mount-aim overlay share one world viewBox (1 cell = cellSide).

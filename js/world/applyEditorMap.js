@@ -17,6 +17,8 @@ import { GAME_PACK } from '../defs/gamePack.js';
 import {
   clearPlayItemOverlay,
   installPlayItemOverlay,
+  installPlayUnitOverlay,
+  installPlayWeaponOverlay,
 } from '../defs/registry.js';
 import {
   enemyTeamId,
@@ -785,6 +787,14 @@ export function applyEditorMapDoc(match, doc) {
     installPlayItemOverlay(ready.items);
   } else {
     clearPlayItemOverlay();
+  }
+  // Editor Weapons tab craft toggles (editorCraft) ride on doc.weapons.
+  if (ready.weapons && typeof ready.weapons === 'object') {
+    installPlayWeaponOverlay(ready.weapons);
+  }
+  // Editor Unit tab craft toggles (editorCraft) ride on doc.units.
+  if (ready.units && typeof ready.units === 'object') {
+    installPlayUnitOverlay(ready.units);
   }
 
   installSenseTeams(match, ready.teams);

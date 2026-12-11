@@ -316,6 +316,14 @@ export function createPlayLoop(hub) {
       return;
     }
     state.lastTs = 0;
+    state.frameAcc = 0;
+    // Fixed 30fps lock: simulation advances in exact 1/30s steps and the
+    // canvas draws at most once per rAF tick. On 60Hz+ (incl. headless
+    // rAF that runs uncapped) this halves update+draw work instead of
+    // letting the sim/render rate multiply with the display rate.
+    const STEP_MS = 1000 / 30;
+    const STEP_DT = STEP_MS / 1000;
+    const MAX_STEPS = 3;
     const tick = (ts) => {
       if (state.appState !== AppState.PLAYING) {
         stopAmbience();
@@ -326,19 +334,30 @@ export function createPlayLoop(hub) {
         stopLoop();
         return;
       }
-      if (!state.lastTs) state.lastTs = ts;
-      const dt = Math.min(0.05, (ts - state.lastTs) / 1000);
+      if (!state.lastTs) {
+        state.lastTs = ts;
+        state.frameAcc = STEP_MS;
+      }
+      state.frameAcc += Math.min(250, ts - state.lastTs);
       state.lastTs = ts;
+      let steps = Math.floor(state.frameAcc / STEP_MS);
+      if (steps < 1) {
+        state.rafId = requestAnimationFrame(tick);
+        return;
+      }
+      if (steps > MAX_STEPS) steps = MAX_STEPS;
+      state.frameAcc -= steps * STEP_MS;
+      if (state.frameAcc >= STEP_MS) state.frameAcc = 0;
       const updateAt = performance.now();
       try {
-        hub.updatePlaying(dt);
+        for (let i = 0; i < steps; i++) hub.updatePlaying(STEP_DT);
       } catch (err) {
         console.error('[TheDDOS] updatePlaying failed (loop kept alive)', err);
       }
       perf.updateMs = performance.now() - updateAt;
       const drawAt = performance.now();
       try {
-        drawPlaying({ dt });
+        drawPlaying({ dt: STEP_DT * steps });
       } catch (err) {
         console.error('[TheDDOS] drawPlaying failed (loop kept alive)', err);
       }

@@ -21,6 +21,7 @@ import {
   normalizeWeaponMounts,
   primaryWeaponId,
 } from './weaponMounts.js';
+import { PATH_SIZE } from '../config.js';
 import { attachTooltip } from './uiTooltip.js';
 import { getFieldHelp } from './recordForm.js';
 
@@ -165,6 +166,15 @@ function readHostPivots(host) {
   } catch (_) {
     return null;
   }
+}
+
+/** Real weapon range in world px: maxDistancePath × PATH_SIZE (matches sim). */
+function mountRangeWorld(pack, mount) {
+  const weaponId = mount && mount.weaponId;
+  if (!weaponId || !pack || !pack.weapons) return 0;
+  const def = pack.weapons[weaponId];
+  const n = def && Number(def.maxDistancePath);
+  return n > 0 ? n * PATH_SIZE : 0;
 }
 
 /**
@@ -320,7 +330,20 @@ export function drawMountAimOverlay(host, record, pack) {
       0,
       Math.min(360, Number(mount.fireArcDeg != null ? mount.fireArcDeg : 360))
     );
-    const radius = Math.max(frame.cellSide * 0.42, 18);
+    // Aim indicator length = a REAL range, never a decorative stub:
+    // 1) mounted weapon range (maxDistancePath × PATH_SIZE, same as sim)
+    // 2) the record's own detect radius (world px) when no weapon is mounted
+    // Scaled into preview space (64 world px = 1 cell in the medium scale
+    // the bake assumed) and clamped to the preview half-frame so the tip +
+    // label stay visible; the label always prints the true distance.
+    const rangeWorld = mountRangeWorld(pack, mount) || detectWorld || 0;
+    const previewScale = frame.cellSide / 64;
+    const halfFrame = Math.max(1, frame.frameSide * 0.48);
+    const rawRadius = rangeWorld > 0 ? rangeWorld * previewScale : 0;
+    const radius =
+      rawRadius > 0
+        ? Math.min(rawRadius, halfFrame)
+        : Math.max(frame.cellSide * 0.42, 18);
     const tipX = pt.x + Math.cos(screenAim) * radius;
     const tipY = pt.y + Math.sin(screenAim) * radius;
     const sw = 0.9 * strokeScale;
@@ -358,7 +381,7 @@ export function drawMountAimOverlay(host, record, pack) {
           y1 +
           ' Z'
       );
-      path.setAttribute('fill', 'rgba(88, 166, 255, 0.22)');
+      path.setAttribute('fill', rawRadius > radius ? 'none' : 'rgba(88, 166, 255, 0.22)');
       path.setAttribute('stroke', 'rgba(88, 166, 255, 0.65)');
       path.setAttribute('stroke-width', String(sw));
       svg.appendChild(path);
@@ -367,7 +390,7 @@ export function drawMountAimOverlay(host, record, pack) {
       circle.setAttribute('cx', String(pt.x));
       circle.setAttribute('cy', String(pt.y));
       circle.setAttribute('r', String(radius));
-      circle.setAttribute('fill', 'rgba(88, 166, 255, 0.12)');
+      circle.setAttribute('fill', rawRadius > radius ? 'none' : 'rgba(88, 166, 255, 0.12)');
       circle.setAttribute('stroke', 'rgba(88, 166, 255, 0.45)');
       circle.setAttribute('stroke-width', String(sw));
       circle.setAttribute('stroke-dasharray', 3 * strokeScale + ' ' + 2 * strokeScale);
@@ -410,7 +433,30 @@ export function drawMountAimOverlay(host, record, pack) {
     dot.setAttribute('r', String(2.2 * strokeScale));
     dot.setAttribute('fill', '#ffd700');
     svg.appendChild(dot);
-    // Turn-rate / mount labels live in Stats panel — keep overlay geometry clean.
+
+    if (rangeWorld > 0) {
+      // Range label pinned inside the preview frame near the tip (blocks =
+      // world px / 64) so the blue gizmo reads as an actual distance even
+      // when the true range overflows the small preview viewBox.
+      const pad = 4 * strokeScale;
+      const lx = Math.max(
+        frame.cx - halfFrame + pad,
+        Math.min(tipX, frame.cx + halfFrame - pad)
+      );
+      const ly = Math.max(
+        frame.cy - halfFrame + pad,
+        Math.min(tipY - 3 * strokeScale, frame.cy + halfFrame - pad)
+      );
+      const label = document.createElementNS('http://www.w3.org/2000/svg', 'text');
+      label.setAttribute('x', String(lx));
+      label.setAttribute('y', String(ly));
+      label.setAttribute('text-anchor', 'middle');
+      label.setAttribute('fill', '#8ec5ff');
+      label.setAttribute('font-size', String(9 * strokeScale));
+      label.setAttribute('font-weight', '700');
+      label.textContent = (rangeWorld / 64).toFixed(1) + 'u';
+      svg.appendChild(label);
+    }
   }
 
   host.appendChild(svg);

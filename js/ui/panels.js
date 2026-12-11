@@ -9,13 +9,22 @@ import {
   getItemDef,
   isBackpackItemId,
 } from '../config.js';
-import { countItem, tryCraftBuy } from '../player/inventory.js';
+import { canAfford, countItem, deductCost, tryCraftBuy } from '../player/inventory.js';
 import {
   equipCraftedBackpack,
   getBaseReceiveState,
   getGenReceiveState,
+  spawnCraftedUnit,
   tryEquipBackpackFromSlot,
 } from '../sim.js';
+
+/** Skin has no Unit tab button yet — Unit recipes show under Other. */
+function recipeInTab(recipe, category) {
+  return (
+    recipe.category === category ||
+    (category === 'Other' && recipe.category === 'Unit')
+  );
+}
 
 export function createPanels(_dom, hooks) {
   let openKind = null; // 'craft' | 'receive-gen' | 'receive-base' | null
@@ -34,7 +43,7 @@ export function createPanels(_dom, hooks) {
     if (!uiReady()) return;
     const match = hooks.getMatch();
     const inv = match && match.inventory;
-    const recipes = CRAFT_RECIPES.filter((r) => r.category === craftCategory && !r.disabled && r.enabled !== false).map(
+    const recipes = CRAFT_RECIPES.filter((r) => recipeInTab(r, craftCategory)).map(
       (r) => {
         const def = getItemDef(r.itemId);
         const costBits = [];
@@ -110,7 +119,7 @@ export function createPanels(_dom, hooks) {
       setStatus('Select a recipe', false);
       return;
     }
-    const recipes = CRAFT_RECIPES.filter((r) => r.category === craftCategory);
+    const recipes = CRAFT_RECIPES.filter((r) => recipeInTab(r, craftCategory));
     const recipe = recipes[craftSelectedIndex];
     if (!recipe) {
       setStatus('Select a recipe', false);
@@ -124,6 +133,24 @@ export function createPanels(_dom, hooks) {
     if (!m || !m.inventory) return;
     const def = getItemDef(recipe.itemId);
     const full = getCraftRecipe(recipe.id) || recipe;
+    // Unit recipes spawn an ally instead of entering the inventory.
+    if (full.unitId || full.category === 'Unit') {
+      const unitId = full.unitId || full.itemId;
+      if (!m.freeCraft && !canAfford(m.inventory, full.cost)) {
+        setStatus('Not enough resources', false);
+        return;
+      }
+      const spawned = spawnCraftedUnit(m, unitId);
+      if (!spawned) {
+        setStatus('Cannot create unit', false);
+        return;
+      }
+      if (!m.freeCraft) deductCost(m.inventory, full.cost);
+      setStatus(`Created ${unitId}`, true);
+      if (hooks.onInventoryChanged) hooks.onInventoryChanged();
+      syncSvgCraft();
+      return;
+    }
     const mFree = !!m.freeCraft;
     const res = tryCraftBuy(m.inventory, full, {
       freeCraft: mFree,

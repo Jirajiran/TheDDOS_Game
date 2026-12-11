@@ -9,6 +9,10 @@
     <link rel="stylesheet" href="css/editor.css" />
   </head>
   <body>
+    <!-- Fixed 1280x720 stage (same as game #app): fitEditorStage() in
+         js/editor/main.js scales it down only. All screens/modals live
+         inside so position:fixed anchors to the stage. -->
+    <div id="editor-stage">
     <section id="screen-loading" class="editor-loading-screen" hidden aria-label="Loading">
       <div class="loading-view loading-view--main editor-loading-view">
         <div id="editor-loading-art" class="loading-artwork-host" aria-hidden="true">
@@ -408,6 +412,7 @@
           <button id="editor-matrix-done" type="button">Close &amp; Apply</button>
         </footer>
       </div>
+    </div>
     </div>
     <script type="module" src="js/editor/main.js"></script>
   </body>

@@ -10,7 +10,7 @@ import {
   UNIT_TEMPLATE_FILE,
 } from '../assets/closedCatalog.js';
 import { L3_SIZE } from '../config.js';
-import { readSvgText } from '../assets/readSvgText.js';
+import { fetchSvgTextCached } from '../assets/svgTextCache.js';
 import { pixelFrameForBounds, rasterMarkupToEntry } from './artPool.js';
 
 /** Guns / bullets live in ItemHold; Action_* arm poses stay on Unit_Template. */
@@ -18,7 +18,9 @@ function holdSvgUrl() {
   return ITEM_HOLD_FILE() + '?v=20261126a';
 }
 function unitSvgUrl() {
-  return UNIT_TEMPLATE_FILE() + '?v=20261126a';
+  // Bare URL (no ?v=) so the session text cache shares it with the menu
+  // preload / Loading theme step — one download per session, not three.
+  return UNIT_TEMPLATE_FILE();
 }
 function iconSvgUrl() {
   return ICON_ITEM_FILE() + '?v=20261126a';
@@ -387,7 +389,31 @@ function measureBox(el) {
   try {
     const bb = el.getBBox();
     if (!bb || !(bb.width > 0) || !(bb.height > 0)) return null;
-    return { x: bb.x, y: bb.y, w: bb.width, h: bb.height };
+    // getBBox() is in the element's LOCAL space (excludes its own transform),
+    // but callers serialize the clone WITH that transform and use the box as
+    // the raster viewBox in host space. Measuring raw put the viewBox at
+    // catalog coords (~-389) while the art sat near origin — held guns baked
+    // to a transparent sliver and drew ~389 units away from the unit.
+    // Map the bbox corners through the full CTM (own transform included) so
+    // the box is in host-svg space, matching the serialized markup.
+    const ctm = el.getCTM && el.getCTM();
+    if (!ctm) return { x: bb.x, y: bb.y, w: bb.width, h: bb.height };
+    const pts = [
+      [bb.x, bb.y],
+      [bb.x + bb.width, bb.y],
+      [bb.x, bb.y + bb.height],
+      [bb.x + bb.width, bb.y + bb.height],
+    ].map(([x, y]) => new DOMPoint(x, y).matrixTransform(ctm));
+    const xs = pts.map((p) => p.x);
+    const ys = pts.map((p) => p.y);
+    const minX = Math.min.apply(null, xs);
+    const minY = Math.min.apply(null, ys);
+    return {
+      x: minX,
+      y: minY,
+      w: Math.max.apply(null, xs) - minX,
+      h: Math.max.apply(null, ys) - minY,
+    };
   } catch (e) {
     return null;
   }
@@ -505,6 +531,74 @@ function iconPlateBox(clone) {
   return box;
 }
 
+/**
+ * Icon_Catalog red frame (Icon_Red_*) — the authored 1:1 window every icon
+ * must stay inside. Returns the plate rect in CLONE-LOCAL coordinates
+ * (the space clone's children live in), computed via CTM so nested
+ * transforms (plate translate + inner scale) are accounted for.
+ * getBBox alone is wrong here: it excludes the plate's own transform.
+ */
+function iconRedPlate(clone) {
+  if (!clone) return null;
+  const nodes = clone.querySelectorAll('[id]');
+  let plate = null;
+  for (let i = 0; i < nodes.length; i++) {
+    const id = String(nodes[i].getAttribute('id') || '').replace(/(_FL)+$/g, '');
+    if (/^Icon_Red/i.test(id)) {
+      plate = nodes[i];
+      break;
+    }
+  }
+  if (!plate) return null;
+  try {
+    const bb = plate.getBBox();
+    if (!bb || !(bb.width > 0) || !(bb.height > 0)) return null;
+    const toViewport = plate.getCTM();
+    const fromViewport = clone.getCTM().inverse();
+    const corners = [
+      [bb.x, bb.y],
+      [bb.x + bb.width, bb.y],
+      [bb.x, bb.y + bb.height],
+      [bb.x + bb.width, bb.y + bb.height],
+    ].map(([x, y]) => {
+      const p = new DOMPoint(x, y).matrixTransform(toViewport).matrixTransform(fromViewport);
+      return [p.x, p.y];
+    });
+    const xs = corners.map((c) => c[0]);
+    const ys = corners.map((c) => c[1]);
+    const x = Math.min.apply(null, xs);
+    const y = Math.min.apply(null, ys);
+    return {
+      plate,
+      box: {
+        x,
+        y,
+        w: Math.max.apply(null, xs) - x,
+        h: Math.max.apply(null, ys) - y,
+      },
+    };
+  } catch (_) {
+    return null;
+  }
+}
+
+/** Clip a clone to a rect expressed in its own local (children) space. */
+function clipCloneToLocalRect(clone, box) {
+  const clipId = 'iconClip_' + Math.random().toString(36).slice(2, 10);
+  const defs = document.createElementNS(SVG_NS, 'defs');
+  const clip = document.createElementNS(SVG_NS, 'clipPath');
+  clip.setAttribute('id', clipId);
+  const rect = document.createElementNS(SVG_NS, 'rect');
+  rect.setAttribute('x', String(box.x));
+  rect.setAttribute('y', String(box.y));
+  rect.setAttribute('width', String(box.w));
+  rect.setAttribute('height', String(box.h));
+  clip.appendChild(rect);
+  defs.appendChild(clip);
+  clone.insertBefore(defs, clone.firstChild);
+  clone.setAttribute('clip-path', 'url(#' + clipId + ')');
+}
+
 /** Flying rocket only. SizeView is the body reference and stays out of the shot. */
 async function rasterProjectile(sourceDoc, defs, groupId) {
   const src = sourceDoc.getElementById(groupId);
@@ -527,8 +621,16 @@ async function rasterIcon(sourceDoc, defs, groupId) {
   clone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
   const host = mountHost(defs.cloneNode(true));
   host.appendChild(clone);
-  const plate = iconPlateBox(clone);
-  const box = plate || measureBox(clone);
+  // Red frame rules: viewBox = plate rect, art clipped to plate.
+  // Icon_Red_* is REAL art (filled plate behind the weapon) — keep it
+  // painting under Art_*; only clip overflow to the plate bounds.
+  // Legacy mask window (if any) still wins when present.
+  const redPlate = iconRedPlate(clone);
+  const maskPlate = iconPlateBox(clone);
+  let box = maskPlate || (redPlate && redPlate.box) || measureBox(clone);
+  if (redPlate && redPlate.box && !maskPlate) {
+    clipCloneToLocalRect(clone, redPlate.box);
+  }
   host.remove();
   const framePx = pixelFrameForBounds(box.w, box.h, Math.max(box.w, box.h));
   return rasterLocal(defs, clone, box, 0, framePx);
@@ -544,17 +646,25 @@ export function preloadWeaponBtnArt(table) {
     let unitText = '';
     let iconText = '';
     try {
-      const [holdRes, unitRes, iconRes] = await Promise.all([
-        fetch(holdSvgUrl()),
-        fetch(unitSvgUrl()),
-        fetch(iconSvgUrl()),
+      // Shared session cache: Unit_Catalog text is the same file the menu
+      // preload and Loading theme step fetch — download it once per session.
+      const settled = await Promise.allSettled([
+        fetchSvgTextCached(holdSvgUrl()),
+        fetchSvgTextCached(unitSvgUrl()),
+        fetchSvgTextCached(iconSvgUrl()),
       ]);
-      if (holdRes.ok) holdText = await readSvgText(holdRes, holdSvgUrl());
-      else console.warn(`[weaponBtnArt] Hold SVG request failed (${holdRes.status})`);
-      if (unitRes.ok) unitText = await readSvgText(unitRes, unitSvgUrl());
-      else console.warn(`[weaponBtnArt] Unit SVG request failed (${unitRes.status})`);
-      if (iconRes.ok) iconText = await readSvgText(iconRes, iconSvgUrl());
-      else console.warn(`[weaponBtnArt] Icon SVG request failed (${iconRes.status})`);
+      const labels = ['Hold', 'Unit', 'Icon'];
+      for (let i = 0; i < settled.length; i++) {
+        if (settled[i].status === 'fulfilled') {
+          if (i === 0) holdText = settled[i].value;
+          else if (i === 1) unitText = settled[i].value;
+          else iconText = settled[i].value;
+        } else {
+          console.warn(
+            `[weaponBtnArt] ${labels[i]} SVG request failed (${settled[i].reason && settled[i].reason.message})`
+          );
+        }
+      }
     } catch (e) {
       console.warn('[weaponBtnArt] Could not load SVG catalogs:', e);
       return;

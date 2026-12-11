@@ -11,14 +11,42 @@
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" type="image/svg+xml" href="Asset/AssetSVG/favicon.svg" />
     <link rel="stylesheet" href="/css/main.css" />
-    <link rel="stylesheet" href="/css/menu-shell.css" />
+    <script src="https://code.createjs.com/1.0.0/createjs.min.js"></script>
+    <script src="/Design/MainMenu.js"></script>
   </head>
   <body>
-    <div id="app" style="left: -259px; top: -60px;">
-      <!-- MENU (shown after boot preload) — pure DOM shell (js/ui/shell/menuShell.js) -->
+    <div id="app">
+      <!-- MENU (shown after boot preload) — MainMenu.svg + thin HTML overlays -->
       <section id="screen-menu" class="screen" hidden aria-label="Menu">
         <div id="main-menu-mount" class="main-menu-mount" aria-hidden="false"></div>
-        <!-- Legacy hooks kept for app.js / boot (hidden) -->
+        <div class="main-menu-overlays" aria-label="Menu inputs">
+          <input
+            type="text"
+            id="menu-name-input"
+            class="menu-overlay-input menu-name-input"
+            maxlength="24"
+            placeholder="YOUR NAME"
+            autocomplete="nickname"
+          />
+          <input
+            type="text"
+            id="menu-room-input"
+            class="menu-overlay-input menu-room-input"
+            maxlength="8"
+            inputmode="numeric"
+            placeholder="1234567"
+            hidden
+          />
+          <input
+            type="text"
+            id="menu-join-input"
+            class="menu-overlay-input menu-join-input"
+            maxlength="32"
+            placeholder="Input"
+            hidden
+          />
+        </div>
+        <!-- Legacy hooks kept for app.js / boot (hidden — SVG drives UX) -->
         <div class="menu-legacy" hidden aria-hidden="true">
           <select id="sel-mode">
             <option value="FLAT_SURVIVAL">Flat</option>
@@ -38,13 +66,9 @@
         </div>
       </section>
 
-      <!-- Authored SVG loading artwork with dynamic runtime status overlays. -->
+      <!-- Loading UI = HTML/CSS (SVG files = art reference only) -->
       <section id="screen-loading" class="screen is-active" aria-label="Loading">
         <div id="loading-main" class="loading-view loading-view--main" aria-label="Boot loading">
-          <div id="loading-main-art" class="loading-artwork-host" aria-hidden="true">
-            <img src="/Asset/AssetSVG/Ui/Loading_main.svg" alt="" />
-          </div>
-          <div id="loading-main-fallback" class="loading-artwork-fallback" hidden>
           <div class="bg-overlay"></div>
           <div class="loading-content">
             <!-- Brand Logo SVG Extracted Directly from Mockup -->
@@ -73,15 +97,12 @@
               </div>
             </div>
 
+            <!-- Status Error message container -->
+            <p id="loading-main-status" class="loading-view__status" hidden></p>
           </div>
-          </div>
-          <p id="loading-main-status" class="loading-status-overlay" hidden></p>
         </div>
         <div id="loading-gameplay" class="loading-view loading-view--gameplay" hidden aria-label="Match loading">
-          <div id="loading-gameplay-art" class="loading-artwork-host" aria-hidden="true">
-            <img src="/Asset/AssetSVG/Ui/Loading_GamePlay.svg" alt="" />
-          </div>
-          <div id="loading-gameplay-fallback" class="loading-gp loading-artwork-fallback" hidden aria-hidden="true">
+          <div class="loading-gp">
             <h1 id="loading-gp-map" class="loading-gp__map">NAMEMAP</h1>
             <div class="loading-gp__mid">
               <div class="loading-gp__left">
@@ -103,10 +124,10 @@
               <div class="loading-bar loading-bar--gp" role="progressbar" aria-valuemin="0" aria-valuemax="100">
                 <div id="loading-gp-fill" class="loading-bar__fill"></div>
               </div>
+              <p id="loading-gp-status" class="loading-view__status" hidden></p>
+              <p id="loading-gp-ready" class="loading-gp__ready" hidden>Click or tap anywhere to start</p>
             </div>
           </div>
-          <p id="loading-gp-status" class="loading-status-overlay" hidden></p>
-          <p id="loading-gp-ready" class="loading-gp__ready" hidden>Click or tap anywhere to start</p>
         </div>
         <!-- Hidden legacy progress nodes. Errors stay on the visible loading view. -->
         <div id="loading-boot-panel" class="loading-panel" hidden>
@@ -118,7 +139,7 @@
         </div>
       </section>
 
-      <!-- PLAYING — DOM HUD (js/playerUiGamePlay.js) over the world canvas -->
+      <!-- PLAYING — HUD/craft/gen/end = SVG PlayerUI only -->
       <section id="screen-playing" class="screen" hidden aria-label="Playing">
         <div class="canvas-wrap">
           <canvas id="game-canvas" width="800" height="600"></canvas>

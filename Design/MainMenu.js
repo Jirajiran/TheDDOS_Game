@@ -2405,19 +2405,8 @@ if (reversed == null) { reversed = false; }
 		        updateSortAndRender(window.UISort.field, window.UISort.order);
 		    })
 		    .catch(function (err) {
-		        console.warn("⚠️ ไม่พบไฟล์ JSON (ใช้ข้อมูล Fallback 10 รายการ):", err);
-		        roomData = [
-		            { index: 1, name: "Asia East Official #1", maxroom: 16, currentroom: 6, lore: "Dedicated low-latency server in Tokyo.", image: "server_tokyo" },
-		            { index: 2, name: "Guild War Coliseum A", maxroom: 32, currentroom: 28, lore: "Official faction warfare battleground.", image: "server_guild" },
-		            { index: 3, name: "Casual Sandbox & Hangout", maxroom: 10, currentroom: 3, lore: "Peaceful non-pvp lobby with infinite respawns.", image: "server_casual" },
-		            { index: 4, name: "Infernal Dragon Raid", maxroom: 12, currentroom: 12, lore: "Mythic tier 12-player raid chamber.", image: "server_dragon" },
-		            { index: 5, name: "Underground Deathmatch", maxroom: 20, currentroom: 14, lore: "Fast-paced free-for-all bloodbath.", image: "server_deathmatch" },
-		            { index: 6, name: "Frozen Citadel Siege", maxroom: 24, currentroom: 19, lore: "Tactical fortress breach mode.", image: "server_citadel" },
-		            { index: 7, name: "Speedrun Cooperative Hub", maxroom: 4, currentroom: 2, lore: "Duo and quad dungeon time-trials.", image: "server_speedrun" },
-		            { index: 8, name: "Pirate Cove Escort", maxroom: 16, currentroom: 11, lore: "Payload escort mission along coast.", image: "server_pirate" },
-		            { index: 9, name: "Cyber District Hide & Seek", maxroom: 12, currentroom: 8, lore: "Hunters tracking shape-shifting prop fugitives.", image: "server_cyber" },
-		            { index: 10, name: "Championship Grand Final", maxroom: 10, currentroom: 10, lore: "Spectated tournament broadcast lobby.", image: "server_final" }
-		        ];
+		        console.warn("⚠️ ไม่พบไฟล์ JSON — no real data, empty list (no mock fallback):", err);
+		        roomData = [];
 		        updateSortAndRender(window.UISort.field, window.UISort.order);
 		    });
 	}
@@ -2677,19 +2666,8 @@ if (reversed == null) { reversed = false; }
 		        updateSortAndRender(window.UISort.field, window.UISort.order);
 		    })
 		    .catch(function (err) {
-		        console.warn("⚠️ ไม่พบไฟล์ JSON (ใช้ข้อมูล Fallback 10 รายการ):", err);
-		        roomData = [
-		            { index: 1, name: "Beginner Training Ground", maxroom: 1, currentroom: 1, lore: "A tranquil courtyard designed for novice adventurers.", image: "img_training" },
-		            { index: 2, name: "Whispering Forest", maxroom: 1, currentroom: 0, lore: "Ancient dense woodland with bioluminescent flora.", image: "img_forest" },
-		            { index: 3, name: "Sunken Catacombs", maxroom: 1, currentroom: 1, lore: "Flooded subterranean tomb echoing with whispers.", image: "img_catacombs" },
-		            { index: 4, name: "Desert Labyrinth", maxroom: 1, currentroom: 0, lore: "Shifting sand dunes sheltering clockwork monoliths.", image: "img_desert" },
-		            { index: 5, name: "Obsidian Sanctuary", maxroom: 1, currentroom: 1, lore: "Sacred volcanic altar carved from black volcanic rock.", image: "img_obsidian" },
-		            { index: 6, name: "Crystal Mine Depths", maxroom: 1, currentroom: 0, lore: "Deep cavern veins packed with resonant crystals.", image: "img_crystal" },
-		            { index: 7, name: "Windspire Peak", maxroom: 1, currentroom: 1, lore: "High altitude watchtower with ferocious gale currents.", image: "img_windspire" },
-		            { index: 8, name: "Frozen Abyss", maxroom: 1, currentroom: 0, lore: "Permafrost glacial canyon with blue ice relics.", image: "img_frozen" },
-		            { index: 9, name: "Thunder Bastion", maxroom: 1, currentroom: 1, lore: "Electrified fortress pinnacle attracting lightning.", image: "img_thunder" },
-		            { index: 10, name: "Astral Void Chamber", maxroom: 1, currentroom: 0, lore: "Weightless pocket dimension floating between cosmic rifts.", image: "img_astral" }
-		        ];
+		        console.warn("⚠️ ไม่พบไฟล์ JSON — no real data, empty list (no mock fallback):", err);
+		        roomData = [];
 		        updateSortAndRender(window.UISort.field, window.UISort.order);
 		    });
 	}

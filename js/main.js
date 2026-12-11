@@ -1,16 +1,12 @@
 /**
- * Entry — mount the authored loading SVG before importing the game modules.
- * Heavy graph loads via dynamic import().
+ * Entry — the loading screen is pure static DOM in index.html (no fetched
+ * SVG artwork). Heavy graph loads via dynamic import().
  */
-import {
-  mountLoadingArtwork,
-  updateMainLoadingArtwork,
-} from './ui/loadingArtwork.js';
 import { getSkipGate, isSkipLoadEnabled } from './session/skipLoad.js';
+import { mountDevToolbar } from './dev/devToolbar.js';
 
 const CACHE_BUST = '20261023k';
 
-let mainLoadingSvg = null;
 let bootProgress = 0;
 let bootLabel = '';
 
@@ -22,7 +18,6 @@ function setBootUi(pct, _label) {
   if (fill) {
     fill.style.width = `${p}%`;
   }
-  updateMainLoadingArtwork(mainLoadingSvg, p, bootLabel);
   const statusEl = document.getElementById('loadingStatus');
   if (statusEl) {
     statusEl.textContent = `Loading ${p}%`;
@@ -114,28 +109,30 @@ window.__theDdosPhase = 'main-ready';
 showMainLoading();
 // Arm F2 / triple-click-logo skip before the heavy import; boot.js consumes it.
 const skipGate = getSkipGate();
+// Visible Skip / Dev Bypass button on the loading screen (static markup).
+const skipBtn = document.getElementById('btn-skip-loading');
+if (skipBtn) skipBtn.addEventListener('click', () => skipGate.trigger());
 skipGate.promise.then(() => setBootUi(100, '100% — Ready (skip loading)'));
 const skipLoad = isSkipLoadEnabled() || skipGate.isSkipped;
 if (skipLoad) {
-  const fallback = document.getElementById('loading-main-fallback');
-  if (fallback) fallback.hidden = false;
   setBootUi(100, '100% — Ready (skip loading)');
-} else mountLoadingArtwork(
-  document.getElementById('loading-main-art'),
-  '/Asset/AssetSVG/Ui/Loading_main.svg'
-)
-  .then((svg) => {
-    mainLoadingSvg = svg;
-    updateMainLoadingArtwork(svg, bootProgress, bootLabel);
-    const fallback = document.getElementById('loading-main-fallback');
-    if (fallback) fallback.hidden = true;
-  })
-  .catch((err) => {
-    const fallback = document.getElementById('loading-main-fallback');
-    if (fallback) fallback.hidden = false;
-    console.error('[TheDDOS] main loading artwork failed', err);
-  });
+}
+// Non-skip path: the static DOM loading view in index.html is the UI —
+// no external SVG artwork is fetched or mounted over it.
 if (!skipLoad) setBootUi(2, '2% — Importing app modules…');
+
+// Fixed 1280x720 stage (desktop-window shell): #app is exactly 1280x720 in CSS,
+// absolutely positioned at left/top 50%. This translates it back by half its
+// SCALED size and scales it to fit the window, DOWN only when smaller; NEVER
+// scale up — UI px never grow. (transform-origin: 0 0 in CSS.)
+function fitStage() {
+  const app = document.getElementById('app');
+  if (!app) return;
+  const s = Math.min(1, window.innerWidth / 1280, window.innerHeight / 720);
+  app.style.transform = `translate(${-640 * s}px, ${-360 * s}px) scale(${s})`;
+}
+window.addEventListener('resize', fitStage);
+fitStage();
 
 (async function startTheDdos() {
   try {
@@ -153,6 +150,9 @@ if (!skipLoad) setBootUi(2, '2% — Importing app modules…');
 
     window.__theDdos = app;
     window.__wantToPlay = app;
+    // Dev Screen Switcher (local/editor only) — mount now so the Loading
+    // preview works even while boot is still running.
+    mountDevToolbar(() => app);
     window.__theDdosPhase = 'boot';
 
     if (!skipGate.isSkipped) setBootUi(18, '18% — Boot preload…');

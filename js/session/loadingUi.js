@@ -1,11 +1,8 @@
-/** Authored SVG loading artwork with runtime progress and lobby data. */
+/** Loading controller — drives the pure-DOM loading views in index.html
+ *  (progress fills, map/mode labels, player/enemy lists). No external
+ *  SVG artwork is fetched or mounted over the DOM fallback. */
 
 import { LOADING_SCREEN } from '../config.js';
-import {
-  mountLoadingArtwork,
-  updateGameplayLoadingArtwork,
-  updateMainLoadingArtwork,
-} from '../ui/loadingArtwork.js';
 
 /**
  * @param {{
@@ -34,7 +31,6 @@ export function createLoadingUi(opts) {
   const gpReady = opts.gpReady;
   const mainStatus = opts.mainStatus;
   const gpStatus = opts.gpStatus;
-  let gameplaySvg = null;
 
   const state = {
     ready: true,
@@ -62,15 +58,10 @@ export function createLoadingUi(opts) {
     state.progress = Math.max(0, Math.min(100, Number(pct) || 0));
     if (state.variant === 'gameplay') {
       setFill(gpFill, state.progress);
-      updateArtwork();
     } else {
       setFill(mainFill, state.progress);
       const ls = document.getElementById('loadingStatus');
       if (ls) ls.textContent = `Loading ${Math.round(state.progress)}%`;
-      updateMainLoadingArtwork(
-        document.querySelector('#loading-main-art svg'),
-        state.progress
-      );
     }
   }
 
@@ -86,7 +77,6 @@ export function createLoadingUi(opts) {
       html += `<li>${i + 1}# ${escapeHtml(names[i] || 'Player')}</li>`;
     }
     gpPlayers.innerHTML = html;
-    updateArtwork();
   }
 
   function syncEnemies() {
@@ -97,7 +87,6 @@ export function createLoadingUi(opts) {
       html += `<li>${i + 1}# ${escapeHtml(names[i])}</li>`;
     }
     gpEnemies.innerHTML = html;
-    updateArtwork();
   }
 
   function escapeHtml(s) {
@@ -108,28 +97,6 @@ export function createLoadingUi(opts) {
       .replace(/"/g, '&quot;');
   }
 
-  function updateArtwork() {
-    if (!gameplaySvg) return;
-    const names = state.playerNames;
-    const maxPlayerRows = Math.min(LOADING_SCREEN.maxPlayerRows || 6, 6);
-    const start = Math.max(
-      0,
-      Math.min(state.playerScroll, Math.max(0, names.length - maxPlayerRows))
-    );
-    const map = mapMeta();
-    const enemyNames = LOADING_SCREEN.enemyNames || [];
-    updateGameplayLoadingArtwork(gameplaySvg, {
-      progress: state.progress,
-      mapName: map.nameMap,
-      modeLabel: map.modeLabel,
-      players: names
-        .slice(start, start + maxPlayerRows)
-        .map((name, index) => `${start + index + 1}# ${name || 'Player'}`),
-      enemies: enemyNames.map((name, index) => `${index + 1}# ${name}`),
-      maxPlayerRows,
-      maxEnemyRows: 6,
-    });
-  }
 
   /**
    * @param {{
@@ -170,7 +137,6 @@ export function createLoadingUi(opts) {
       playerNames: state.playerNames,
       progress: state.progress,
     });
-    requestAnimationFrame(updateArtwork);
   }
 
   function hideReadyHint() {
@@ -247,20 +213,8 @@ export function createLoadingUi(opts) {
     return state.variant;
   }
 
-  const gameplayFallback = document.getElementById('loading-gameplay-fallback');
-  mountLoadingArtwork(
-    document.getElementById('loading-gameplay-art'),
-    '/Asset/AssetSVG/Ui/Loading_GamePlay.svg'
-  )
-    .then((svg) => {
-      gameplaySvg = svg;
-      updateArtwork();
-      if (gameplayFallback) gameplayFallback.hidden = true;
-    })
-    .catch((err) => {
-      if (gameplayFallback) gameplayFallback.hidden = false;
-      console.error('[loading] gameplay loading artwork failed', err);
-    });
+  // The DOM fallback views (#loading-main-fallback / #loading-gameplay-
+  // fallback) ARE the loading UI — visible by default in index.html.
 
   // Player list scroll when many names
   if (gameplayEl) {

@@ -169,6 +169,7 @@ export {
 export {
   spawnPlayer,
   getPlayerUnit,
+  spawnCraftedUnit,
 } from './sim/unit.js';
 export function initMatchGameplay(match, options = {}) {
   const pack = getBalancePack();

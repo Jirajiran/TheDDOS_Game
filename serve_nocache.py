@@ -1,6 +1,13 @@
 """Local static server with Cache-Control: no-store (avoids stale ES modules)."""
+import os
 import webbrowser
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+
+# Always serve this script's own directory (the project root), no matter
+# which folder the server was launched from — otherwise /css, /js etc.
+# resolve against the wrong CWD and the browser gets 403/404 for every asset.
+PROJECT_DIR = os.path.dirname(os.path.abspath(__file__))
+os.chdir(PROJECT_DIR)
 
 HOST = "127.0.0.1"
 PORT = 8080
@@ -34,7 +41,7 @@ if __name__ == "__main__":
         print(f"[ERROR] Cannot bind {URL} — {exc}")
         print("Another process is using this port. Close the old play-local window or rerun play-local.bat.")
         raise SystemExit(1) from exc
-    print(f"TheDDOS no-cache HTTP on {URL}")
+    print(f"TheDDOS no-cache HTTP on {URL} (serving {PROJECT_DIR})")
     print("Ctrl+C to stop.")
     if not webbrowser.open(URL, new=2):
         print(f"[WARN] Could not open a browser automatically. Open {URL} manually.")
