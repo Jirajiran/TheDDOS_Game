@@ -649,6 +649,34 @@ function applyActions(match, actions, mouseWorld, dt) {
       u.vy = order.dy * u.speed * speedMult;
       continue;
     }
+    // Train leash: units born from a Block stay near it (pivot radius =
+    // half the Block SizeView span). Outside the radius they walk home;
+    // area orders above still win. Home released when the Block dies.
+    if (u.homeRadius > 0 && u.homeBlockId != null) {
+      const hb = u._homeBlock || null;
+      if (!hb || !hb.alive) {
+        u.homeBlockId = null;
+        u.homeRadius = 0;
+        u._homeBlock = null;
+      } else {
+        const hx = u.homeX != null ? u.homeX : hb.x + hb.w / 2;
+        const hy = u.homeY != null ? u.homeY : hb.y + hb.h / 2;
+        const dxh = hx - u.x;
+        const dyh = hy - u.y;
+        const dh = Math.hypot(dxh, dyh);
+        if (dh > u.homeRadius) {
+          if (dh > 1) {
+            u.vx = (dxh / dh) * u.speed * speedMult;
+            u.vy = (dyh / dh) * u.speed * speedMult;
+          } else {
+            u.vx = 0;
+            u.vy = 0;
+          }
+          u.facingRad = Math.atan2(u.vy, u.vx);
+          continue;
+        }
+      }
+    }
     if (intent) {
       u.vx = intent.dx * u.speed * speedMult;
       u.vy = intent.dy * u.speed * speedMult;

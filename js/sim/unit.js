@@ -13,6 +13,7 @@ import {
   getUnitArchetype,
   getWeaponDef,
 } from '../config.js';
+import { getPlayUnitOverlay } from '../defs/registry.js';
 import {
   applyEffectiveArchetypeToUnit,
   resolveEffectiveArchetype,
@@ -333,10 +334,22 @@ export function spawnPlayer(match) {
  * Field init mirrors sim/wave.js spawnRows, on the player team.
  * Returns the unit or null when the pool/archetype is unavailable.
  */
-export function spawnCraftedUnit(match, unitId) {
+export function spawnCraftedUnit(match, unitId, opts = {}) {
   if (!match || !match.pools || !unitId) return null;
   const pack = getBalancePack();
-  const archetype = getUnitArchetype(unitId);
+  // Editor Unit-tab record (map overlay) wins over the pack archetype,
+  // same layering as resolveHostUnitSheet for placed/host units.
+  const packArch = getUnitArchetype(unitId);
+  const overlay = getPlayUnitOverlay(unitId);
+  let archetype = packArch;
+  if (overlay) {
+    archetype = Object.assign({}, packArch || {}, overlay, {
+      id: overlay.id || unitId,
+    });
+    if (!Array.isArray(archetype.startingLoadout) && packArch && Array.isArray(packArch.startingLoadout)) {
+      archetype.startingLoadout = packArch.startingLoadout.slice();
+    }
+  }
   if (!archetype) return null;
   const u = acquireUnit(match.pools);
   if (!u) return null;
@@ -349,7 +362,10 @@ export function spawnCraftedUnit(match, unitId) {
   const hpHi = archetype.hpRange ? archetype.hpRange[1] : pack.enemyMaxHp + 4;
   const sizeScale =
     archetype.sizeScale || (archetype.isBoss ? 1.5 : 1) || 1;
-  const team = playerTeamId(match, GAME_PACK && GAME_PACK.teams);
+  const team =
+    opts.team != null
+      ? opts.team | 0
+      : playerTeamId(match, GAME_PACK && GAME_PACK.teams);
   u.active = true;
   u.typeId = 2;
   u.team = team;
@@ -365,7 +381,10 @@ export function spawnCraftedUnit(match, unitId) {
   u.archetypeId = archetype.id || unitId;
   u.isBoss = !!archetype.isBoss;
   u.sizeScale = sizeScale;
-  u.maxHp = Math.max(1, Math.round((hpLo + hpHi) / 2));
+  u.maxHp =
+    archetype.maxHp != null && Number(archetype.maxHp) > 0
+      ? Math.max(1, Math.round(Number(archetype.maxHp)))
+      : Math.max(1, Math.round((hpLo + hpHi) / 2));
   u.hp = u.maxHp;
   u.speed =
     archetype.speed != null && Number(archetype.speed) > 0
@@ -393,16 +412,22 @@ export function spawnCraftedUnit(match, unitId) {
     u.mags = 0;
   }
   const anchor =
+    opts.anchorUnit ||
     getPlayerUnit(match) ||
     (match.pools.units[match.playerUnitId] && match.pools.units[match.playerUnitId].active
       ? match.pools.units[match.playerUnitId]
       : null);
-  const ax = anchor ? anchor.x : match.base ? match.base.x + match.base.w / 2 : 640;
-  const ay = anchor ? anchor.y : match.base ? match.base.y + match.base.h / 2 : 360;
+  const ax = opts.x != null ? opts.x : anchor ? anchor.x : match.base ? match.base.x + match.base.w / 2 : 640;
+  const ay = opts.y != null ? opts.y : anchor ? anchor.y : match.base ? match.base.y + match.base.h / 2 : 360;
   const ang = (u.id * 2.399963) % (Math.PI * 2);
   const dist = Math.max(48, (anchor ? anchor.radius || 16 : 16) + (u.radius || 16) + 8);
   u.x = ax + Math.cos(ang) * dist;
   u.y = ay + Math.sin(ang) * dist;
+  u.homeBlockId = opts.homeBlockId != null ? opts.homeBlockId : null;
+  u.homeX = opts.homeX != null ? opts.homeX : ax;
+  u.homeY = opts.homeY != null ? opts.homeY : ay;
+  u.homeRadius = opts.homeRadius != null ? Math.max(0, Number(opts.homeRadius) || 0) : 0;
+  u._homeBlock = opts.homeBlock || null;
   u.vx = 0;
   u.vy = 0;
   u.facingRad = 0;

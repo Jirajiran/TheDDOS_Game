@@ -142,6 +142,12 @@ export function getBalancePack() {
     lastStand: r.lastStand != null ? r.lastStand === true : g.lastStand === true,
     dodgeQuota:
       r.dodgeQuota != null ? r.dodgeQuota : g.dodgeQuota != null ? g.dodgeQuota : 4,
+    trainUnitLimit:
+      r.trainUnitLimit != null
+        ? Math.max(0, r.trainUnitLimit | 0)
+        : g.trainUnitLimit != null
+          ? Math.max(0, g.trainUnitLimit | 0)
+          : 150,
     area: r.area || g.area || null,
     territory: r.territory || g.territory || null,
     playerMaxHp: r.playerMaxHp != null ? r.playerMaxHp : g.playerMaxHp,

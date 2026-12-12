@@ -258,14 +258,22 @@ export function ensureSkillRecord(record) {
       typeof record.castRange === 'number' ? record.castRange / BLOCK_SIZE : 4;
   }
   if (typeof record.effectRadiusBlocks !== 'number') record.effectRadiusBlocks = 1;
-  if (!record.effectType) {
+  // Effect Type is LOCKED by the kind chosen at creation (effect.type):
+  // always derive it from the effect, never trust a stored/free value.
+  {
     const t = record.effect && record.effect.type;
     record.effectType =
       t === 'HEAL_RADIUS' || t === 'HEAL_SELF'
         ? 'Heal'
-        : t === 'TAUNT_PULSE' || t === 'SPEED_BOOST' || t === 'SHIELD_OVERCHARGE'
-          ? 'Buff'
-          : 'Damage';
+        : t === 'GENERATE_RESOURCE'
+          ? 'Generate'
+          : t === 'PRODUCE_UNIT'
+            ? 'Produce'
+            : t === 'PASS_THROUGH'
+              ? 'Spawn'
+              : t === 'TAUNT_PULSE' || t === 'SPEED_BOOST' || t === 'SHIELD_OVERCHARGE'
+                ? 'Buff'
+                : 'Damage';
   }
   if (typeof record.power !== 'number') {
     const eff = record.effect || {};

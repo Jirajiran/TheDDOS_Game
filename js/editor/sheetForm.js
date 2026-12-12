@@ -7,7 +7,7 @@ import {
   modelIdFromVehicleArt,
 } from '../assets/closedCatalog.js';
 import { WEAPON_BTN_ART, weaponArtSpec } from '../view/cosmetics.js';
-import { appendDivider, appendSectionTitle, renderRecord, toReadableLabel } from './recordForm.js';
+import { appendDivider, appendSectionTitle, formatCatalogId, renderRecord, toReadableLabel } from './recordForm.js';
 import {
   BLOCK_SIZE,
   createDefaultSkillRecord,
@@ -209,7 +209,8 @@ const EFFECT = {
 
 const SKILL_HEAD = ['id', 'label', 'artId', 'castTimeSec', 'activeDurationSec', 'cooldownSec'];
 const SKILL_TARGET_TYPES = ['Self', 'Ally', 'Enemy', 'Point / Area'];
-const SKILL_EFFECT_TYPES = ['Heal', 'Damage', 'Buff', 'Spawn', 'Generate', 'Produce'];
+// Effect Type is locked at creation (Draft Effect → effect.type); the
+// settings form only displays it derived, never edits it.
 
 function categorySelect(label, items, value, onChange) {
   const select = document.createElement('select');
@@ -612,6 +613,39 @@ export function finishDraft(key, record) {
   }
   delete record.pending;
   delete record.pendingCategory;
+  // Auto-name flag is draft-only; never persist it into the saved record.
+  delete record._autoNamed;
+}
+
+/** Id prefix from the Kind chosen in Draft (Generator records are Gen_*). */
+function draftKindPrefix(category) {
+  let kind = String(category || 'Block');
+  if (kind === 'Wire' || kind === 'Heal') kind = 'Block';
+  if (kind === 'Armor') kind = 'Vest';
+  if (kind === 'Generator') return 'Gen';
+  if (kind === 'Vest') return 'Armor';
+  if (kind === 'Shield Energy') return 'Shield';
+  return kind.replace(/\s+/g, '_');
+}
+
+/** Id prefix from the Effect chosen in Draft (skills named by their effect). */
+function draftSkillPrefix(effectKey) {
+  const key = String(effectKey || 'MELEE_SWING').toUpperCase();
+  if (key === 'GENERATE_RESOURCE') return 'Gen';
+  if (key === 'PRODUCE_UNIT') return 'Produce';
+  if (key === 'HEAL_SELF' || key === 'HEAL_RADIUS') return 'Heal';
+  if (key === 'PASS_THROUGH') return 'Spawn';
+  return formatCatalogId(key.split('_')[0]) || 'Skill';
+}
+
+function nextDraftId(map, prefix) {
+  let n = Object.keys(map || {}).length + 1;
+  let id = formatCatalogId(prefix + '_' + n);
+  while (map && map[id]) {
+    n += 1;
+    id = formatCatalogId(prefix + '_' + n);
+  }
+  return id;
 }
 
 function normalizedWeaponDraftType(pendingCategory) {
@@ -702,6 +736,17 @@ function renderDraft(body, key, record, ctx) {
       return;
     }
     const draftCat = record.pendingCategory;
+    // Name by the Kind/Effect SET in Draft, not by the tab clicked: Block tab +
+    // Generator → Gen_N (Factory_N, Door_N, Base_N, …); Skill Effect
+    // PRODUCE_UNIT → Produce_N, GENERATE_RESOURCE → Gen_N, MELEE_SWING → Melee_N.
+    // Only auto-named drafts rename — an id the user typed is never touched.
+    if ((key === 'itemId' || key === 'skillId') && record._autoNamed && ctx.getDoc && ctx.rename) {
+      const doc = ctx.getDoc();
+      const map = (key === 'skillId' ? (doc && doc.skills) : (doc && doc.items)) || {};
+      const prefix = key === 'skillId' ? draftSkillPrefix(draftCat) : draftKindPrefix(draftCat);
+      const nextIdForKind = nextDraftId(map, prefix);
+      if (nextIdForKind && nextIdForKind !== record.id) ctx.rename(nextIdForKind);
+    }
     finishDraft(key, record);
     // Vehicle / Base / Turret: Art Id → pivot detect → weaponMounts before first Settings paint.
     if (
@@ -1027,10 +1072,8 @@ function renderSkillForm(body, record, ctx) {
   body.appendChild(unitNote);
   appendDivider(body);
   appendSectionTitle(body, 'Effect');
-  body.appendChild(categorySelect('Effect Type', SKILL_EFFECT_TYPES, record.effectType || 'Damage', (next) => {
-    record.effectType = next;
-    if (ctx.touch) ctx.touch(false);
-  }));
+  // Locked: derived from effect.type (chosen at creation via Draft Effect).
+  body.appendChild(lockedField('Effect Type', record.effectType || 'Damage'));
   renderRecord(body, record, record, Object.assign({}, ctx, {
     only: ['power', 'durationSec'],
   }));
@@ -1057,7 +1100,7 @@ function renderSkillForm(body, record, ctx) {
     record.effect.amount = record.effect.amount != null ? record.effect.amount : 1;
     record.effect.intervalSec = record.effect.intervalSec != null ? record.effect.intervalSec : 30;
     body.appendChild(
-      skillEffectField('Item Id', record.effect.itemId, (next) => {
+      skillEffectSelect('Item Id', skillResourceItemIds(ctx, record.effect.itemId), record.effect.itemId, (next) => {
         record.effect.itemId = next;
         if (ctx.touch) ctx.touch(false);
       })
@@ -1081,7 +1124,7 @@ function renderSkillForm(body, record, ctx) {
     record.effect.amount = record.effect.amount != null ? record.effect.amount : 1;
     record.effect.intervalSec = record.effect.intervalSec != null ? record.effect.intervalSec : 45;
     body.appendChild(
-      skillEffectField('Unit Id', record.effect.unitId, (next) => {
+      skillEffectSelect('Unit Id', skillUnitIds(ctx, record.effect.unitId), record.effect.unitId, (next) => {
         record.effect.unitId = next;
         if (ctx.touch) ctx.touch(false);
       })
@@ -1103,6 +1146,22 @@ function renderSkillForm(body, record, ctx) {
   record.activeDurationSec = record.durationSec;
 }
 
+/** Read-only locked field (kind chosen at creation — shown, not edited). */
+function lockedField(label, value) {
+  const wrap = document.createElement('label');
+  wrap.className = 'editor-field';
+  const caption = document.createElement('span');
+  caption.textContent = label;
+  const input = document.createElement('input');
+  input.type = 'text';
+  input.value = value != null && value !== '' ? String(value) : '';
+  input.disabled = true;
+  input.title = 'Locked by the type chosen when this record was created';
+  wrap.appendChild(caption);
+  wrap.appendChild(input);
+  return wrap;
+}
+
 function skillEffectField(label, value, onChange) {
   const wrap = document.createElement('label');
   wrap.className = 'editor-field';
@@ -1115,6 +1174,82 @@ function skillEffectField(label, value, onChange) {
   wrap.appendChild(caption);
   wrap.appendChild(input);
   return wrap;
+}
+
+/** Dropdown variant of skillEffectField — pick an existing id, no typing. */
+function skillEffectSelect(label, options, value, onChange) {
+  const wrap = document.createElement('label');
+  wrap.className = 'editor-field';
+  const caption = document.createElement('span');
+  caption.textContent = label;
+  const select = document.createElement('select');
+  const list = Array.isArray(options) ? options.slice() : [];
+  const cur = value != null ? String(value) : '';
+  if (cur && list.indexOf(cur) < 0) list.unshift(cur);
+  if (!list.length) list.push('');
+  for (let i = 0; i < list.length; i++) {
+    const opt = document.createElement('option');
+    opt.value = list[i];
+    opt.textContent = list[i] || '(none)';
+    if (list[i] === cur) opt.selected = true;
+    select.appendChild(opt);
+  }
+  select.value = cur;
+  select.addEventListener('change', () => onChange(select.value.trim()));
+  wrap.appendChild(caption);
+  wrap.appendChild(select);
+  return wrap;
+}
+
+/**
+ * Unit ids a Produce skill may spawn — ONLY records in this doc: the Unit
+ * tab records AND Vehicle items (a vehicle is a producible unit here; the
+ * game spawns it as a Vehicle). Never the pack list.
+ */
+function skillUnitIds(ctx, current) {
+  const ids = [];
+  const doc = ctx && ctx.getDoc ? ctx.getDoc() : null;
+  const docUnits = doc && doc.units ? Object.keys(doc.units) : [];
+  for (let i = 0; i < docUnits.length; i++) {
+    const row = doc.units[docUnits[i]];
+    if (!row || row.pending) continue;
+    const id = typeof row.id === 'string' && row.id ? row.id : docUnits[i];
+    if (id && ids.indexOf(id) < 0) ids.push(id);
+  }
+  const docItems = doc && doc.items ? doc.items : {};
+  const docKeys = Object.keys(docItems);
+  for (let i = 0; i < docKeys.length; i++) {
+    const row = docItems[docKeys[i]];
+    if (!row || row.pending) continue;
+    const id = typeof row.id === 'string' && row.id ? row.id : docKeys[i];
+    const isVehicle =
+      itemCategory(row) === 'Vehicle' ||
+      row.kind === 'VEHICLE' ||
+      !!row.isVehicle ||
+      /^Vehicle_/i.test(id || '');
+    if (!isVehicle) continue;
+    if (id && ids.indexOf(id) < 0) ids.push(id);
+  }
+  if (current && ids.indexOf(current) < 0) ids.unshift(current);
+  return ids;
+}
+
+/** Resource/Ammo item ids a Generate skill may produce — doc records only. */
+function skillResourceItemIds(ctx, current) {
+  const ids = [];
+  const doc = ctx && ctx.getDoc ? ctx.getDoc() : null;
+  const docItems = doc && doc.items ? doc.items : {};
+  const docKeys = Object.keys(docItems);
+  for (let i = 0; i < docKeys.length; i++) {
+    const row = docItems[docKeys[i]];
+    if (!row || row.pending) continue;
+    const group = itemCategory(row);
+    if (group !== 'Resource' && group !== 'Ammo') continue;
+    const id = typeof row.id === 'string' && row.id ? row.id : docKeys[i];
+    if (id && ids.indexOf(id) < 0) ids.push(id);
+  }
+  if (current && ids.indexOf(current) < 0) ids.unshift(current);
+  return ids;
 }
 
 function skillEffectNumber(label, value, onChange) {

@@ -36,12 +36,17 @@ import {
 import {
   getPlayerUnit,
   slewAngle,
+  spawnCraftedUnit,
 } from './unit.js';
 import {
   registerSenseBlock,
   unregisterSenseBlock,
 } from '../ai/senseIndex.js';
 import {
+  VehicleState,
+  isVehicleTemplateId,
+  normalizeVehicleArtId,
+  spawnVehicle,
   tryVehicleInteract,
   vehicleInteractHint,
   unitIsDriving,
@@ -628,7 +633,76 @@ function tickBlockGenerateSkills(match, block, dt) {
   }
 }
 
-/** Resolve PRODUCE_UNIT skill effects — queues factory-style timer when idle. */
+/** Active units in play — the pool the global Train limit counts against. */
+function countActiveUnits(match) {
+  let n = 0;
+  const units = (match && match.pools && match.pools.units) || [];
+  for (let i = 0; i < units.length; i++) if (units[i].active) n++;
+  // Produced vehicles count toward the same global Train ceiling.
+  const vehicles = (match && match.vehicles) || [];
+  for (let i = 0; i < vehicles.length; i++) if (vehicles[i].active) n++;
+  return n;
+}
+
+/** Vehicle record (item def) behind a Produce unitId, or null for foot units. */
+function producedVehicleDef(unitId) {
+  const def = getItemDef(unitId);
+  if (def && (def.kind === 'VEHICLE' || def.isVehicle)) return def;
+  if (!def && isVehicleTemplateId(unitId)) return {};
+  return null;
+}
+
+/** Spawn an empty Vehicle from its item record beside the producing Block. */
+function spawnProducedVehicle(match, block, unitId, def, cx, cy) {
+  const maxHp = def && def.maxHp != null && Number(def.maxHp) > 0 ? Number(def.maxHp) : 400;
+  return spawnVehicle(match, {
+    artId: normalizeVehicleArtId((def && def.artId) || unitId),
+    templateId: unitId,
+    x: cx,
+    y: cy,
+    state: VehicleState.Empty,
+    team: block.team,
+    driverUnitId: null,
+    hp: maxHp,
+    maxHp,
+    speed: def ? def.speed : undefined,
+    speedMax: def && def.speedMax != null ? def.speedMax : def ? def.speed : undefined,
+    speedBase: def ? def.speedBase : undefined,
+    accel: def ? def.accel : undefined,
+    brake: def ? def.brake : undefined,
+    ramSpeedMin: def ? def.ramSpeedMin : undefined,
+    ramDamage: def ? def.ramDamage : undefined,
+    ramCooldownSec: def ? def.ramCooldownSec : undefined,
+    turnRateRadPerSec: def ? def.turnRateRadPerSec : undefined,
+    armorType: def ? def.armorType : undefined,
+    resistPercent: def ? def.resistPercent : undefined,
+    weaponId: def ? def.weaponId || null : null,
+    weaponMounts: def && Array.isArray(def.weaponMounts) ? def.weaponMounts : undefined,
+    fireSyncMode: def ? def.fireSyncMode : undefined,
+    infiniteAmmo: def ? def.infiniteAmmo : undefined,
+    detectRadius: def ? def.detectRadius : undefined,
+    mobilityHpRatio: def ? def.mobilityHpRatio : undefined,
+    mobilityRepairChance: def ? def.mobilityRepairChance : undefined,
+    brokenClearSec: def ? def.brokenClearSec : undefined,
+    driverProtection: def ? def.driverProtection : undefined,
+  });
+}
+
+/** Global ceiling for Train (PRODUCE_UNIT) spawns — Rules.trainUnitLimit. */
+function trainUnitLimit(match) {
+  const fromMap = match && match.mapRules ? match.mapRules.trainUnitLimit : null;
+  if (fromMap != null && isFinite(fromMap)) return Math.max(0, fromMap | 0);
+  const pack = getBalancePack();
+  const v = pack && pack.trainUnitLimit;
+  return v != null && isFinite(v) ? Math.max(0, v | 0) : 150;
+}
+
+/**
+ * Resolve PRODUCE_UNIT skill effects (Train): on each interval the host
+ * Block spawns its unit beside itself, on the Block's own team, leashed
+ * to the Block center (pivot) with radius = half the Block's SizeView
+ * span — see leash handling in sim.js unit movement.
+ */
 function tickBlockProduceSkills(match, block, dt) {
   if (!block || !block.alive || !Array.isArray(block.skills) || !block.skills.length) return;
   const skillsMap = resolveMatchSkillsMap(match);
@@ -649,16 +723,33 @@ function tickBlockProduceSkills(match, block, dt) {
     block._skillProdTimers[sid] -= dt;
     if (block._skillProdTimers[sid] > 0) continue;
     block._skillProdTimers[sid] = interval;
-    // Mark factory hosts ready / refresh busy timer when Produce fires.
-    if (block.isFactory && !block.factoryBusy) {
-      block.factoryTimer = 0;
-      block._produceReady = true;
-      block._produceUnitId = effect.unitId || '';
-      block._produceAmount = Math.max(1, Number(effect.amount) || 1);
-    } else if (!block.isFactory) {
-      block._produceReady = true;
-      block._produceUnitId = effect.unitId || '';
-      block._produceAmount = Math.max(1, Number(effect.amount) || 1);
+    const unitId = effect.unitId || '';
+    if (!unitId) continue;
+    const amount = Math.max(1, Number(effect.amount) || 1);
+    const remaining = trainUnitLimit(match) - countActiveUnits(match);
+    if (remaining <= 0) continue;
+    const cx = block.x + block.w / 2;
+    const cy = block.y + block.h / 2;
+    const homeRadius = Math.max(block.w || 0, block.h || 0) / 2;
+    const n = Math.min(amount, remaining);
+    // Produce may target a Vehicle record — spawn it as a Vehicle (no leash:
+    // vehicles are parked where produced, not walked back by the unit loop).
+    const vehicleDef = producedVehicleDef(unitId);
+    for (let k = 0; k < n; k++) {
+      if (vehicleDef) {
+        spawnProducedVehicle(match, block, unitId, vehicleDef, cx, cy);
+        continue;
+      }
+      spawnCraftedUnit(match, unitId, {
+        team: block.team,
+        x: cx,
+        y: cy,
+        homeBlockId: block.id,
+        homeBlock: block,
+        homeX: cx,
+        homeY: cy,
+        homeRadius,
+      });
     }
   }
 }

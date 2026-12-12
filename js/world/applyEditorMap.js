@@ -567,16 +567,16 @@ export function materializePlacedUnits(match, doc) {
       spawnPlacedVehicleFromInst(match, doc, inst);
       continue;
     }
-    const placed = readPlacedOverrides(inst);
+    const placedOv = readPlacedOverrides(inst);
     match.editorPlacedUnits.push({
       templateId: inst.templateId,
       x: inst.x || 0,
       y: inst.y || 0,
       team:
-        placed.team != null
-          ? placed.team
+        placedOv.team != null
+          ? placedOv.team
           : enemyTeamId(match, GAME_PACK && GAME_PACK.teams),
-      currentHp: placed.hpOverride != null ? placed.hpOverride : inst.currentHp,
+      currentHp: placedOv.hpOverride != null ? placedOv.hpOverride : inst.currentHp,
       maxHp: inst.maxHp,
     });
 
@@ -588,14 +588,14 @@ export function materializePlacedUnits(match, doc) {
 
     const packTeams = GAME_PACK && GAME_PACK.teams;
     const team =
-      placed.team != null
-        ? placed.team
+      placedOv.team != null
+        ? placedOv.team
         : enemyTeamId(match, packTeams);
     // Player seat is only the human-controlled unit — map bots stay AI on any team.
     const docSheet = findDocUnitRow(doc, inst.templateId);
     const sheet = docSheet || archetype;
     const loadoutSrc =
-      placed.startingLoadout || editorSheetLoadout(docSheet, archetype);
+      placedOv.startingLoadout || editorSheetLoadout(docSheet, archetype);
     const orders = readLoadoutOrders(
       loadoutSrc,
       (sheet && sheet.currentSlot) != null
@@ -619,7 +619,7 @@ export function materializePlacedUnits(match, doc) {
       role: u.role,
     });
     u.pierceCost = 1;
-    u.skinGroupId = placed.initialSkin || skinGroupIdFromSheet(sheet);
+    u.skinGroupId = placedOv.initialSkin || skinGroupIdFromSheet(sheet);
     u.visualAction = UNIT_VISUAL_ACTIONS.idle;
     u.visualActionPrev = UNIT_VISUAL_ACTIONS.idle;
     u.visualActionT = 0;

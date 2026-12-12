@@ -284,6 +284,14 @@ export function installPlayUnitOverlay(unitsMap) {
   refreshCraftRecipesFromRecords();
 }
 
+/** Map/editor unit record by id (Train/Craft spawn sheet), or null. */
+export function getPlayUnitOverlay(id) {
+  if (!id) return null;
+  const m = _playUnitOverlay;
+  if (!m) return null;
+  return m[id] || m[String(id).toUpperCase()] || null;
+}
+
 /**
  * Install editor/map item catalog for lookups during play.
  * Overlay wins on id collision so Host loadout ids from the map resolve.

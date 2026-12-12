@@ -1823,8 +1823,9 @@ function renderRail(api, doc, tab) {
   rail.appendChild(
     railButton('+', false, () => {
       const rows = mapRecords(sheet.map);
-      const id = nextId(sheet.map, sheet.prefix);
+      const id = nextId(sheet.map, kindPrefixForNew(tab));
       const row = sheet.key === 'unitId' ? blankRecord(unionShape(rows)) : blankFor(sheet.key);
+      if (sheet.key === 'itemId') row._autoNamed = true;
       row.id = id;
       sheet.map[id] = row;
       api.setSheetId(sheet.key, id);
@@ -1908,8 +1909,9 @@ function appendBlockRail(rail, api, sheet) {
   }
   rail.appendChild(
     railButton('+', false, () => {
-      const id = nextId(sheet.map, 'Item');
+      const id = nextId(sheet.map, kindPrefixForNew('item:Block'));
       const row = blankFor(sheet.key, 'Block');
+      row._autoNamed = true;
       row.id = id;
       sheet.map[id] = row;
       api.setSheetId(sheet.key, id);
@@ -1976,6 +1978,7 @@ function appendSkillRail(rail, api, doc) {
     railButton('+', false, () => {
       const id = nextId(skills, 'Skill');
       const row = blankFor('skillId', 'MELEE_SWING');
+      row._autoNamed = true;
       row.id = id;
       skills[id] = row;
       api.setSheetId('skillId', id);
@@ -2011,8 +2014,9 @@ function appendKindRail(rail, api, sheet, kind) {
   }
   rail.appendChild(
     railButton('+', false, () => {
-      const id = nextId(sheet.map, kind === 'Ammo' ? 'Ammo' : 'Item');
+      const id = nextId(sheet.map, kindPrefixForNew('item:' + kind));
       const row = blankFor(sheet.key, kind);
+      if (sheet.key === 'itemId') row._autoNamed = true;
       row.id = id;
       sheet.map[id] = row;
       api.setSheetId(sheet.key, id);
@@ -2043,6 +2047,22 @@ function nextId(map, prefix) {
     id = formatCatalogId(prefix + '_' + n);
   }
   return id;
+}
+
+/**
+ * Id prefix for a new record, named by its kind: Units→Unit, Weapons→
+ * Weapon, Skills→Skill, and each Item tab by its own kind (Turret_1,
+ * Ammo_1, Tool_1, …) instead of a generic Item_N.
+ */
+function kindPrefixForNew(tab, record) {
+  if (tab === 'unit') return 'Unit';
+  if (tab === 'weapon') return 'Weapon';
+  if (tab === 'skill') return 'Skill';
+  const kind = itemKindOf(tab) || (record ? itemCategory(record) : '') || 'Item';
+  if (kind === 'Generator') return 'Gen';
+  if (kind === 'Vest' || kind === 'Armor') return 'Armor';
+  if (kind === 'Shield' || kind === 'Shield Energy') return 'Shield';
+  return String(kind).replace(/\s+/g, '_');
 }
 
 function gearLists(doc) {
@@ -2733,6 +2753,8 @@ function renderSheet(body, api, doc, map, selectedKey) {
       const normalized = formatCatalogId(next);
       if (!normalized || normalized === record.id || map[normalized]) return;
       const prev = record.id;
+      // A user-typed id is intentional — stop Apply-time kind naming.
+      delete record._autoNamed;
       map[normalized] = record;
       record.id = normalized;
       delete map[prev];
@@ -2756,7 +2778,7 @@ function renderSheet(body, api, doc, map, selectedKey) {
         delete doc.weapons[prev];
         let id = prev;
         if (doc.items[id]) {
-          id = nextId(doc.items, 'Item');
+          id = nextId(doc.items, kindPrefixForNew('item:Tool'));
           row.id = id;
         }
         doc.items[id] = row;
@@ -2795,7 +2817,9 @@ function renderSheet(body, api, doc, map, selectedKey) {
             ? 'Weapon'
             : selectedKey === 'skillId'
               ? 'Skill'
-              : 'Item';
+              : selectedKey === 'itemId'
+                ? kindPrefixForNew('item:' + itemCategory(src))
+                : 'Item';
       const id = nextId(map, prefix);
       const copy = JSON.parse(JSON.stringify(src));
       copy.id = id;
@@ -4998,5 +5022,16 @@ function matchNumbers(body, api, rules) {
     api.touch();
   });
   grid.appendChild(field('Bot inf ammo', botInf, 'is-check'));
+
+  grid.appendChild(
+    field(
+      'Train unit limit',
+      numberOf(rules.trainUnitLimit != null ? rules.trainUnitLimit : 150, 0, (value) => {
+        rules.trainUnitLimit = Math.max(0, Math.floor(Number(value) || 0));
+        api.touch();
+      }),
+      'is-short'
+    )
+  );
   body.appendChild(grid);
 }

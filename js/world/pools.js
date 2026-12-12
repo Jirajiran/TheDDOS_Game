@@ -330,4 +330,8 @@ export function deactivateUnit(u) {
   u.pendingHotbar = -1;
   u.hotbarSwitchT = 0;
   u.hotbarFireLockT = 0;
+  u.homeBlockId = null;
+  u.homeRadius = 0;
+  u._homeBlock = null;
+  u.areaOrder = null;
 }
