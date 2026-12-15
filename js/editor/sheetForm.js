@@ -4,6 +4,7 @@
 
 import {
   artIdsForCategory,
+  listDiscoveredGroups,
   modelIdFromVehicleArt,
 } from '../assets/closedCatalog.js';
 import { WEAPON_BTN_ART, weaponArtSpec } from '../view/cosmetics.js';
@@ -12,7 +13,9 @@ import {
   BLOCK_SIZE,
   createDefaultSkillRecord,
   ensureSkillRecord,
+  syncRulesUpgrades,
 } from './defaultMapFactory.js';
+import { GAME_PACK } from '../defs/gamePack.js';
 import { appendWeaponMountSection } from './weaponMountForm.js';
 import { FIRE_SYNC, normalizeWeaponMounts } from './weaponMounts.js';
 import { countTurretPivots } from './unitArt.js';
@@ -91,7 +94,12 @@ export function ensureWeaponArtId(record) {
 
 export function isTurretWeaponRecord(record) {
   const art = shownWeaponModel(record) || '';
-  return /^Weapon_Turrent_[123]$/i.test(art);
+  if (!art) return false;
+  // Family pattern, not a fixed list: any Weapon_* turret/turrent art, or any
+  // art that has a discovered <art>_Frame_shot companion group.
+  if (/^Weapon_.*(?:turret|turrent)/i.test(art)) return true;
+  const discovered = listDiscoveredGroups('Weapon_Catalog.svg');
+  return discovered.indexOf(art + '_Frame_shot') >= 0;
 }
 
 export function shownWeaponHold(record) {
@@ -203,8 +211,9 @@ const EFFECT = {
   SPEED_BOOST: { speedMult: 1.35 },
   SHIELD_OVERCHARGE: { shieldBonus: 60 },
   HEAL_SELF: { amount: 5 },
-  GENERATE_RESOURCE: { itemId: '', amount: 1, intervalSec: 30 },
+  GENERATE_RESOURCE: { itemId: '', amount: 1, intervalSec: 30, rows: [{ itemId: '', amount: 1, intervalSec: 30 }] },
   PRODUCE_UNIT: { unitId: '', amount: 1, intervalSec: 45, cost: [] },
+  UPGRADE_ITEM: { rows: [] },
 };
 
 const SKILL_HEAD = ['id', 'label', 'artId', 'castTimeSec', 'activeDurationSec', 'cooldownSec'];
@@ -633,6 +642,7 @@ function draftSkillPrefix(effectKey) {
   const key = String(effectKey || 'MELEE_SWING').toUpperCase();
   if (key === 'GENERATE_RESOURCE') return 'Gen';
   if (key === 'PRODUCE_UNIT') return 'Produce';
+  if (key === 'UPGRADE_ITEM') return 'Upgrade';
   if (key === 'HEAL_SELF' || key === 'HEAL_RADIUS') return 'Heal';
   if (key === 'PASS_THROUGH') return 'Spawn';
   return formatCatalogId(key.split('_')[0]) || 'Skill';
@@ -1074,8 +1084,18 @@ function renderSkillForm(body, record, ctx) {
   appendSectionTitle(body, 'Effect');
   // Locked: derived from effect.type (chosen at creation via Draft Effect).
   body.appendChild(lockedField('Effect Type', record.effectType || 'Damage'));
+  // Power/Duration are dead fields for list-driven effects: Generate and
+  // Produce carry their own intervalSec, Upgrade rows carry timeSec. Hide
+  // them there instead of showing numbers nothing reads. Existing stored
+  // values are untouched — this only changes what the form renders.
+  const genericOnly =
+    record.effectType === 'Generate' ||
+    record.effectType === 'Produce' ||
+    record.effectType === 'Upgrade'
+      ? []
+      : ['power', 'durationSec'];
   renderRecord(body, record, record, Object.assign({}, ctx, {
-    only: ['power', 'durationSec'],
+    only: genericOnly,
   }));
   // Keep legacy effect blob in sync for runtime readers.
   if (!record.effect || typeof record.effect !== 'object') record.effect = {};
@@ -1090,34 +1110,77 @@ function renderSkillForm(body, record, ctx) {
             ? 'GENERATE_RESOURCE'
             : record.effectType === 'Produce'
               ? 'PRODUCE_UNIT'
-              : 'MELEE_SWING';
+              : record.effectType === 'Upgrade'
+                ? 'UPGRADE_ITEM'
+                : 'MELEE_SWING';
   if (record.effectType === 'Damage' || record.effectType === 'Heal') {
     record.effect.damage = record.power;
     record.effect.amount = record.power;
   }
   if (record.effectType === 'Generate') {
-    record.effect.itemId = record.effect.itemId || '';
-    record.effect.amount = record.effect.amount != null ? record.effect.amount : 1;
-    record.effect.intervalSec = record.effect.intervalSec != null ? record.effect.intervalSec : 30;
-    body.appendChild(
-      skillEffectSelect('Item Id', skillResourceItemIds(ctx, record.effect.itemId), record.effect.itemId, (next) => {
-        record.effect.itemId = next;
-        if (ctx.touch) ctx.touch(false);
-      })
-    );
-    body.appendChild(
-      skillEffectNumber('Amount', record.effect.amount, (next) => {
-        record.effect.amount = next;
-        if (ctx.touch) ctx.touch(false);
-      })
-    );
-    body.appendChild(
-      skillEffectNumber('Interval Sec', record.effect.intervalSec, (next) => {
-        record.effect.intervalSec = next;
-        record.cooldownSec = next;
-        if (ctx.touch) ctx.touch(false);
-      })
-    );
+    // Gen list: rows are the truth; legacy single fields mirror row 0.
+    const eff = record.effect;
+    if (!Array.isArray(eff.rows) || !eff.rows.length) {
+      eff.rows = [{
+        itemId: eff.itemId || '',
+        amount: eff.amount != null ? eff.amount : 1,
+        intervalSec: eff.intervalSec != null ? eff.intervalSec : 30,
+      }];
+    }
+    const syncGenMirror = () => {
+      const r0 = eff.rows[0] || {};
+      eff.itemId = r0.itemId || '';
+      eff.amount = r0.amount != null ? r0.amount : 1;
+      eff.intervalSec = r0.intervalSec != null ? r0.intervalSec : 30;
+      record.cooldownSec = eff.intervalSec;
+    };
+    syncGenMirror();
+    skillTableHead(body, ['Item', 'Amount', 'Interval Sec', '']);
+    for (let ri = 0; ri < eff.rows.length; ri++) {
+      const row = eff.rows[ri];
+      if (!row || typeof row !== 'object') continue;
+      const idx = ri;
+      const line = document.createElement('div');
+      line.className = 'editor-line is-compact-row editor-skill-row is-full-row';
+      line.appendChild(
+        skillEffectSelect('Gen Item ' + (idx + 1), skillResourceItemIds(ctx, row.itemId), row.itemId, (next) => {
+          eff.rows[idx].itemId = next;
+          syncGenMirror();
+          if (ctx.touch) ctx.touch(false);
+        }, true)
+      );
+      line.appendChild(
+        skillEffectNumber('Amount row ' + (idx + 1), row.amount != null ? row.amount : 1, (next) => {
+          eff.rows[idx].amount = next;
+          syncGenMirror();
+          if (ctx.touch) ctx.touch(false);
+        }, true)
+      );
+      line.appendChild(
+        skillEffectNumber('Interval Sec row ' + (idx + 1), row.intervalSec != null ? row.intervalSec : 30, (next) => {
+          eff.rows[idx].intervalSec = next;
+          syncGenMirror();
+          if (ctx.touch) ctx.touch(false);
+        }, true)
+      );
+      line.appendChild(skillRowRemove('Remove gen row ' + (idx + 1), () => {
+        eff.rows.splice(idx, 1);
+        if (!eff.rows.length) eff.rows.push({ itemId: '', amount: 1, intervalSec: 30 });
+        syncGenMirror();
+        if (ctx.touch) ctx.touch(true);
+      }));
+      body.appendChild(line);
+    }
+    const addGen = document.createElement('button');
+    addGen.type = 'button';
+    addGen.className = 'editor-list-add';
+    addGen.textContent = '+ Add Gen Row';
+    addGen.addEventListener('click', () => {
+      eff.rows.push({ itemId: '', amount: 1, intervalSec: 30 });
+      syncGenMirror();
+      if (ctx.touch) ctx.touch(true);
+    });
+    body.appendChild(addGen);
   }
   if (record.effectType === 'Produce') {
     record.effect.unitId = record.effect.unitId || '';
@@ -1142,6 +1205,75 @@ function renderSkillForm(body, record, ctx) {
         if (ctx.touch) ctx.touch(false);
       })
     );
+  }
+  if (record.effectType === 'Upgrade') {
+    // UPGRADE skill owns the upgrade panel for its host block (OPEN_PANEL
+    // cancelled). Each row is this machine's OWN record of a conversion:
+    // adding an item clones output+time from the Rules table (or pack),
+    // then the author edits them here freely — other machines may format
+    // the same item differently. Effective time in game: row timeSec ×
+    // (speedPct > 0 ? speedPct/100 : 1). No row = this machine can't do it.
+    const eff = record.effect;
+    if (!Array.isArray(eff.rows)) eff.rows = [];
+    const note = document.createElement('p');
+    note.className = 'editor-note';
+    note.textContent =
+      'Only items with a row here can be upgraded by this machine. Output + Time are cloned from Rules when the row is added — edit them here per machine. Speed %: 0 = this row time as-is, 50 = twice as fast.';
+    body.appendChild(note);
+    skillTableHead(body, ['Item', 'Output', 'Time Sec', 'Speed %', '']);
+    for (let ri = 0; ri < eff.rows.length; ri++) {
+      const row = eff.rows[ri];
+      if (!row || typeof row !== 'object') continue;
+      const idx = ri;
+      const line = document.createElement('div');
+      line.className = 'editor-line is-compact-row editor-skill-row is-full-row';
+      line.appendChild(
+        skillEffectSelect('Item ' + (idx + 1), skillUpgradeItemIds(ctx, row.itemId), row.itemId, (next) => {
+          // Changing the item re-clones its pulse (Rules → pack) so the
+          // row starts from the right defaults; edits after that are free.
+          const pulse = cloneUpgradePulse(ctx, next);
+          eff.rows[idx].itemId = next;
+          eff.rows[idx].outputId = pulse.outputId;
+          eff.rows[idx].timeSec = pulse.timeSec;
+          if (ctx.touch) ctx.touch(true);
+        }, true)
+      );
+      line.appendChild(
+        skillEffectSelect('Output ' + (idx + 1), skillUpgradeItemIds(ctx, row.outputId), row.outputId, (next) => {
+          eff.rows[idx].outputId = next;
+          if (ctx.touch) ctx.touch(false);
+        }, true)
+      );
+      line.appendChild(
+        skillEffectNumber('Time Sec row ' + (idx + 1), row.timeSec != null ? row.timeSec : 15, (next) => {
+          eff.rows[idx].timeSec = next;
+          if (ctx.touch) ctx.touch(false);
+        }, true)
+      );
+      line.appendChild(
+        skillEffectNumber('Speed % row ' + (idx + 1), row.speedPct != null ? row.speedPct : 0, (next) => {
+          eff.rows[idx].speedPct = next;
+          if (ctx.touch) ctx.touch(false);
+        }, true)
+      );
+      line.appendChild(skillRowRemove('Remove upgrade row ' + (idx + 1), () => {
+        eff.rows.splice(idx, 1);
+        if (ctx.touch) ctx.touch(true);
+      }));
+      body.appendChild(line);
+    }
+    const addRow = document.createElement('button');
+    addRow.type = 'button';
+    addRow.className = 'editor-list-add';
+    addRow.textContent = '+ Add Item';
+    addRow.addEventListener('click', () => {
+      const ids = skillUpgradeItemIds(ctx, '');
+      const first = ids[0] || '';
+      const pulse = cloneUpgradePulse(ctx, first);
+      eff.rows.push({ itemId: first, outputId: pulse.outputId, timeSec: pulse.timeSec, speedPct: 0 });
+      if (ctx.touch) ctx.touch(true);
+    });
+    body.appendChild(addRow);
   }
   record.activeDurationSec = record.durationSec;
 }
@@ -1176,13 +1308,45 @@ function skillEffectField(label, value, onChange) {
   return wrap;
 }
 
+/** Compact table header for effect row lists (Item | Output | Time …). */
+function skillTableHead(parent, labels) {
+  const head = document.createElement('div');
+  head.className = 'editor-line is-head is-compact-head editor-skill-head is-full-row';
+  for (let i = 0; i < labels.length; i++) {
+    const cell = document.createElement('span');
+    const label = labels[i];
+    cell.className =
+      label === 'Item' || label === 'Output'
+        ? 'is-skillwide'
+        : label === '' ? 'is-danger-slot' : 'is-numhead';
+    cell.textContent = label;
+    head.appendChild(cell);
+  }
+  parent.appendChild(head);
+  return head;
+}
+
+/** × remove button for one effect row. */
+function skillRowRemove(label, onClick) {
+  const rm = document.createElement('button');
+  rm.type = 'button';
+  rm.className = 'editor-btn-danger';
+  rm.textContent = '×';
+  rm.title = 'Remove row';
+  rm.setAttribute('aria-label', label);
+  rm.addEventListener('click', onClick);
+  return rm;
+}
+
 /** Dropdown variant of skillEffectField — pick an existing id, no typing. */
-function skillEffectSelect(label, options, value, onChange) {
+function skillEffectSelect(label, options, value, onChange, quiet) {
   const wrap = document.createElement('label');
-  wrap.className = 'editor-field';
+  wrap.className = 'editor-field' + (quiet ? ' is-quiet is-wide' : '');
   const caption = document.createElement('span');
   caption.textContent = label;
+  if (quiet) caption.hidden = true;
   const select = document.createElement('select');
+  if (quiet) select.setAttribute('aria-label', label);
   const list = Array.isArray(options) ? options.slice() : [];
   const cur = value != null ? String(value) : '';
   if (cur && list.indexOf(cur) < 0) list.unshift(cur);
@@ -1252,12 +1416,74 @@ function skillResourceItemIds(ctx, current) {
   return ids;
 }
 
-function skillEffectNumber(label, value, onChange) {
+/**
+ * Clone pulse values (outputId + timeSec) for a NEW upgrade row: first
+ * the Rules table row for this item (author intent), then the pack
+ * `weapon_upgrades` recipe, else blank/15. The clone belongs to THIS
+ * skill record afterwards — editing it never writes back to Rules.
+ */
+function cloneUpgradePulse(ctx, itemId) {
+  const doc = ctx && ctx.getDoc ? ctx.getDoc() : null;
+  if (doc && itemId) {
+    syncRulesUpgrades(
+      doc,
+      GAME_PACK && GAME_PACK.weaponUpgrades ? GAME_PACK.weaponUpgrades.upgrades : null
+    );
+    const rows = (doc.rules && doc.rules.upgrades) || [];
+    for (let i = 0; i < rows.length; i++) {
+      if (rows[i] && rows[i].itemId === itemId) {
+        return {
+          outputId: rows[i].outputId || '',
+          timeSec: Number(rows[i].timeSec) > 0 ? Number(rows[i].timeSec) : 15,
+        };
+      }
+    }
+  }
+  const pack =
+    GAME_PACK && GAME_PACK.weaponUpgrades && GAME_PACK.weaponUpgrades.upgrades
+      ? GAME_PACK.weaponUpgrades.upgrades
+      : {};
+  const hit = itemId ? pack[itemId] : null;
+  if (hit) {
+    return {
+      outputId: hit.resultWeaponId || hit.outputId || '',
+      timeSec: Number(hit.upgradeTimeSec != null ? hit.upgradeTimeSec : hit.timeSec) || 15,
+    };
+  }
+  return { outputId: '', timeSec: 15 };
+}
+
+/**
+ * Item ids an Upgrade row may convert — any tangible doc record: Weapons,
+ * Items (any kind), Units records. Doc-only, never the pack list.
+ */
+function skillUpgradeItemIds(ctx, current) {
+  const ids = [];
+  const doc = ctx && ctx.getDoc ? ctx.getDoc() : null;
+  const pushFrom = (map) => {
+    const keys = Object.keys(map || {});
+    for (let i = 0; i < keys.length; i++) {
+      const row = map[keys[i]];
+      if (!row || row.pending) continue;
+      const id = typeof row.id === 'string' && row.id ? row.id : keys[i];
+      if (id && ids.indexOf(id) < 0) ids.push(id);
+    }
+  };
+  pushFrom(doc && doc.weapons);
+  pushFrom(doc && doc.items);
+  pushFrom(doc && doc.units);
+  if (current && ids.indexOf(current) < 0) ids.unshift(current);
+  return ids;
+}
+
+function skillEffectNumber(label, value, onChange, quiet) {
   const wrap = document.createElement('label');
-  wrap.className = 'editor-field';
+  wrap.className = 'editor-field' + (quiet ? ' is-quiet is-num' : '');
   const caption = document.createElement('span');
   caption.textContent = label;
+  if (quiet) caption.hidden = true;
   const input = document.createElement('input');
+  if (quiet) input.setAttribute('aria-label', label);
   input.type = 'number';
   input.step = 'any';
   input.value = value != null ? String(value) : '';

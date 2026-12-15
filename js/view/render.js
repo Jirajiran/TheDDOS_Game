@@ -16,6 +16,7 @@ import {
 import { getNightOverlayStyle } from './dayCycle.js';
 import {
   getProjectileArt,
+  getWeaponBtnBarrelImage,
   getWeaponBtnImage,
   getWeaponBtnLayout,
 } from './weaponBtnArt.js';
@@ -26,9 +27,11 @@ import {
   vehicleAnchorWorld,
   vehicleVisualState,
 } from '../sim/vehicle.js';
+import { blockGenStockTotal } from '../sim/block.js';
 import {
   artPoolKeyStructure,
   drawArtPoolEntry,
+  drawArtPoolGimmick,
   getGameplayArtPool,
 } from './artPool.js';
 
@@ -107,13 +110,16 @@ export function renderWorld(ctx, world, camera, match, dpr = 1, viewCssW, viewCs
     drawEditorMapAreas(ctx, match.mapAreas);
     if (match.territories && match.territories.length) drawTerritories(ctx, match.territories);
     else drawBaseChunk(ctx, match.baseChunk, zoom);
-    drawBlockBodies(ctx, match.blocks, zoom);
-    drawTurretGuns(ctx, match.blocks);
+    drawBlockBorders(ctx, match.blocks, zoom);
     drawBlockHealRanges(ctx, match.blocks);
     drawVehicles(ctx, match.vehicles, zoom, match);
     drawDrops(ctx, match.pools && match.pools.drops, zoom);
-    drawPlaceGhost(ctx, match.placeGhost, zoom);
     drawUnits(ctx, match.pools && match.pools.units, zoom, match);
+    // Blocks above units: block art overhangs its collider as background,
+    // and units collide with blockers so they can never overlap underneath.
+    drawBlockBodies(ctx, match.blocks, zoom, match);
+    drawTurretGuns(ctx, match.blocks);
+    drawPlaceGhost(ctx, match.placeGhost, zoom);
     drawMeleeVfx(ctx, match.meleeVfx, zoom);
     drawExplosionVfx(ctx, match.explosionVfx, zoom);
     drawProjectiles(ctx, match.pools, zoom, match);
@@ -125,7 +131,7 @@ export function renderWorld(ctx, world, camera, match, dpr = 1, viewCssW, viewCs
 
   // Night tint — screen-space over world, under HTML/SVG HUD.
   if (match) {
-    const ov = getNightOverlayStyle(match.nightBlend || 0);
+    const ov = getNightOverlayStyle(match.nightBlend || 0, match.dayConfig);
     if (ov.alpha > 0.001) {
       const cssW = viewCssW > 0 ? viewCssW : ctx.canvas.width / (dpr || 1);
       const cssH = viewCssH > 0 ? viewCssH : ctx.canvas.height / (dpr || 1);
@@ -242,25 +248,42 @@ function turretWeaponFrame(weaponId) {
     (def && typeof def.artId === 'string' && def.artId) ||
     (def && typeof def.mountArtId === 'string' && def.mountArtId) ||
     '';
-  if (/^Weapon_Turrent_[123]$/i.test(art)) candidates.push(art);
+  // Authored art first (turret guns, tank guns Weapon_MBT_70/T_54B, any
+  // Weapon_* group) — the legacy turret placeholder is only a last resort.
+  const pushCand = (v) => {
+    if (v && candidates.indexOf(v) < 0) candidates.push(v);
+  };
+  pushCand(art);
   const spec = weaponArtSpec(weaponId);
-  if (spec && spec.group && /^Weapon_Turrent_[123]$/i.test(spec.group)) {
-    candidates.push(spec.group);
-  }
-  candidates.push('Weapon_Turrent_1');
-  if (weaponId) candidates.push(weaponId);
+  if (spec && spec.group) pushCand(spec.group);
+  if (weaponId && /^Weapon_/i.test(String(weaponId))) pushCand(weaponId);
+  pushCand(weaponId);
   for (let c = 0; c < candidates.length; c++) {
     for (let i = 0; i < keys.length; i++) {
       const img = getWeaponBtnImage(candidates[c], keys[i]);
       if (img) {
-        return { img, lay: getWeaponBtnLayout(candidates[c], keys[i]) };
+        return {
+          img,
+          lay: getWeaponBtnLayout(candidates[c], keys[i]),
+          barrelImg: getWeaponBtnBarrelImage(candidates[c], keys[i]),
+        };
       }
     }
   }
-  return { img: null, lay: null };
+  return { img: null, lay: null, barrelImg: null };
 }
 
-function drawGunAt(ctx, x, y, aim, frame) {
+/** Recoil kick from fire-cooldown ratio: just fired = full kick, decays to 0. */
+function recoilKickPx(cooldownLeft, weaponId) {
+  if (!(cooldownLeft > 0)) return 0;
+  const wdef = getWeaponDef(weaponId);
+  const total = (wdef && wdef.cooldownSec > 0 ? wdef.cooldownSec : 0.4) || 0.4;
+  const ratio = Math.max(0, Math.min(1, cooldownLeft / total));
+  const remain = 1 - ratio;
+  return 7 * remain * remain;
+}
+
+function drawGunAt(ctx, x, y, aim, frame, kickPx) {
   const img = frame.img;
   const lay = frame.lay;
   ctx.save();
@@ -275,6 +298,14 @@ function drawGunAt(ctx, x, y, aim, frame) {
   if (img && img.width > 0 && lay && lay.w > 0 && lay.h > 0) {
     ctx.imageSmoothingEnabled = false;
     ctx.drawImage(img, lay.x * scale, lay.y * scale, lay.w * scale, lay.h * scale);
+    // Gimmick barrel sidecar — extra backward kick on the barrel layer only.
+    const barrelImg = frame.barrelImg;
+    if (barrelImg && barrelImg.width > 0) {
+      ctx.save();
+      ctx.translate(0, -(kickPx > 0 ? kickPx * 0.8 : 0));
+      ctx.drawImage(barrelImg, lay.x * scale, lay.y * scale, lay.w * scale, lay.h * scale);
+      ctx.restore();
+    }
   } else {
     const r = L3_SIZE * 0.22;
     ctx.fillStyle = '#3a3a3a';
@@ -308,9 +339,23 @@ function structureCompositeEntry(block) {
   const fh = block.fh || 1;
   const artId = block.artId || '';
   const bodyOnly = pool.get(artPoolKeyStructure(artId, '', fw, fh));
-  if (bodyOnly) return { entry: bodyOnly, bakedGuns: false };
+  if (bodyOnly) {
+    return {
+      entry: bodyOnly,
+      bakedGuns: false,
+      lightEntry: bodyOnly.lightEntry || null,
+      barrelEntry: bodyOnly.barrelEntry || null,
+    };
+  }
   const withGun = gun ? pool.get(artPoolKeyStructure(artId, gun, fw, fh)) : null;
-  if (withGun) return { entry: withGun, bakedGuns: !!gun };
+  if (withGun) {
+    return {
+      entry: withGun,
+      bakedGuns: !!gun,
+      lightEntry: withGun.lightEntry || null,
+      barrelEntry: withGun.barrelEntry || null,
+    };
+  }
   return null;
 }
 
@@ -333,7 +378,16 @@ function drawTurretGun(ctx, block) {
         : typeof block.turretAimRad === 'number'
           ? block.turretAimRad
           : 0;
-    drawGunAt(ctx, points[i].x, points[i].y, aim, turretWeaponFrame(weaponId));
+    const cdLeft =
+      rt && typeof rt.fireCooldown === 'number' ? rt.fireCooldown : block.fireCooldown;
+    drawGunAt(
+      ctx,
+      points[i].x,
+      points[i].y,
+      aim,
+      turretWeaponFrame(weaponId),
+      recoilKickPx(cdLeft, weaponId)
+    );
   }
 }
 
@@ -349,7 +403,26 @@ function resolveRuntimeBlockArtId(b) {
   return '';
 }
 
-function drawBlockBodies(ctx, blocks, zoom) {
+/**
+ * Block footprint outline — drawn FIRST (bottom layer) under all block art,
+ * never over the art, and not a selection indicator.
+ */
+function drawBlockBorders(ctx, blocks, zoom) {
+  if (!blocks) return;
+  for (let i = 0; i < blocks.length; i++) {
+    const b = blocks[i];
+    if (!b || !b.alive) continue;
+    ctx.globalAlpha = b.isOpen ? 0.35 : 1;
+    ctx.strokeStyle = b.isWire ? '#e8e060' : '#2a2010';
+    ctx.lineWidth = (b.isWire ? 2 : 3) / zoom;
+    if (b.isWire) ctx.setLineDash([6 / zoom, 4 / zoom]);
+    ctx.strokeRect(b.x, b.y, b.w, b.h);
+    ctx.setLineDash([]);
+    ctx.globalAlpha = 1;
+  }
+}
+
+function drawBlockBodies(ctx, blocks, zoom, match) {
   if (!blocks) return;
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
@@ -358,8 +431,22 @@ function drawBlockBodies(ctx, blocks, zoom) {
     let drew = false;
     b._structureBakedGuns = false;
     const artId = resolveRuntimeBlockArtId(b);
+    // Barrel recoil in world space, opposite turret aim.
+    const hullAim = typeof b.turretAimRad === 'number' ? b.turretAimRad : 0;
+    const hullKick = recoilKickPx(
+      b.mountRuntime && b.mountRuntime[0] && typeof b.mountRuntime[0].fireCooldown === 'number'
+        ? b.mountRuntime[0].fireCooldown
+        : b.fireCooldown,
+      b.weaponId
+    );
+    const lightAlpha = (match && match.nightBlend) || 0;
+    const hullRecoil = {
+      dx: -Math.cos(hullAim) * hullKick,
+      dy: -Math.sin(hullAim) * hullKick,
+      lightAlpha,
+    };
     // Prefer live BlockArt hull (SizeView pin) — same SVG Editor Map uses.
-    if (artId && drawBlockHull(ctx, artId, b.x, b.y, b.w, b.h)) {
+    if (artId && drawBlockHull(ctx, artId, b.x, b.y, b.w, b.h, hullRecoil)) {
       drew = true;
       b._drewPoolComposite = false;
     } else {
@@ -373,6 +460,17 @@ function drawBlockBodies(ctx, blocks, zoom) {
         poolOk &&
         drawArtPoolEntry(ctx, picked.entry, b.x, b.y, b.w, b.h)
       ) {
+        // Gimmick sidecars: light = Hard Light, barrel kicks opposite aim.
+        if (picked.lightEntry) {
+          drawArtPoolGimmick(ctx, picked.lightEntry, b.x, b.y, b.w, b.h, { kind: 'light', alpha: lightAlpha });
+        }
+        if (picked.barrelEntry) {
+          drawArtPoolGimmick(ctx, picked.barrelEntry, b.x, b.y, b.w, b.h, {
+            kind: 'barrel',
+            dx: hullRecoil.dx,
+            dy: hullRecoil.dy,
+          });
+        }
         drew = true;
         b._drewPoolComposite = true;
         b._structureBakedGuns = !!picked.bakedGuns;
@@ -392,20 +490,16 @@ function drawBlockBodies(ctx, blocks, zoom) {
     if (drew && b.color && String(b.color).trim() && String(b.color).toLowerCase() !== '#8a8a8a') {
       applyEntityTint(ctx, b.x + b.w * 0.5, b.y + b.h * 0.5, Math.max(b.w, b.h) * 0.5, b.color);
     }
-    ctx.strokeStyle = b.isWire ? '#e8e060' : '#2a2010';
-    ctx.lineWidth = (b.isWire ? 2 : 3) / zoom;
-    if (b.isWire) {
-      ctx.setLineDash([6 / zoom, 4 / zoom]);
-    }
-    ctx.strokeRect(b.x, b.y, b.w, b.h);
-    ctx.setLineDash([]);
     ctx.globalAlpha = 1;
 
-    if (b.isGen && b.genStock > 0) {
+    // Stock badge: sum of every GENERATE_RESOURCE skill owned by this block
+    // (per-skill pools), falling back to the legacy genStock pool.
+    const stockTotal = blockGenStockTotal(match, b) || (b.isGen ? b.genStock || 0 : 0);
+    if (stockTotal > 0) {
       ctx.fillStyle = '#fff';
       ctx.font = `${12 / zoom}px sans-serif`;
       ctx.textAlign = 'center';
-      ctx.fillText(String(b.genStock), b.x + b.w / 2, b.y + b.h / 2);
+      ctx.fillText(String(stockTotal), b.x + b.w / 2, b.y + b.h / 2);
     }
   }
 }
@@ -524,8 +618,8 @@ function drawVehicleGuns(ctx, vehicle) {
     (mounts && mounts.some((m) => m && m.weaponId));
   if (!vehicle || !anyGun) return;
   const state = vehicleVisualState(vehicle);
-  const anchors = getVehicleAnchors(state);
-  // Pivot_turrent only — never invent a gun at hull/seat origin (0,0).
+  const anchors = getVehicleAnchors(state, vehicle.artId);
+  // Pivot_turrent / Pivot_Weapon only — never invent a gun at hull/seat origin (0,0).
   const locals =
     anchors && anchors.turrets && anchors.turrets.length
       ? anchors.turrets
@@ -549,7 +643,9 @@ function drawVehicleGuns(ctx, vehicle) {
       rt && typeof rt.aimRad === 'number' ? rt.aimRad : fallbackAim;
     const frame = turretWeaponFrame(weaponId);
     const world = vehicleAnchorWorld(vehicle, locals[i]);
-    drawGunAt(ctx, world.x, world.y, aim, frame);
+    const cdLeft =
+      rt && typeof rt.fireCooldown === 'number' ? rt.fireCooldown : vehicle.fireCooldown;
+    drawGunAt(ctx, world.x, world.y, aim, frame, recoilKickPx(cdLeft, weaponId));
   }
 }
 
@@ -561,7 +657,7 @@ function drawSeatedDriver(ctx, match, vehicle, zoom) {
   // Enter/exit tween owns the single body — do not also pin a ghost at the seat/exit.
   if (u.vehicleTween) return;
   const state = vehicleVisualState(vehicle);
-  const anchors = getVehicleAnchors(state);
+  const anchors = getVehicleAnchors(state, vehicle.artId);
   // Pivot_UnitDrive / Pivot_Unit only — never invent hull center {0,0}.
   if (!anchors || !anchors.seats || !anchors.seats[0]) return;
   const seat = anchors.seats[0];
@@ -607,7 +703,12 @@ function drawVehicles(ctx, vehicles, zoom, match) {
     const state = vehicleVisualState(v);
     const hasArt = typeof v.artId === 'string' && !!v.artId.trim();
     const ok =
-      hasArt && drawVehicleArt(ctx, state, v.x, v.y, v.facingRad || 0, zoom, v.color);
+      hasArt &&
+      drawVehicleArt(ctx, state, v.x, v.y, v.facingRad || 0, zoom, v.color, {
+        artId: v.artId,
+        recoilPx: recoilKickPx(v.fireCooldown, v.weaponId),
+        lightAlpha: (match && match.nightBlend) || 0,
+      });
     if (!ok) {
       ctx.fillStyle = '#5a6670';
       ctx.fillRect(v.x - 40, v.y - 28, 80, 56);

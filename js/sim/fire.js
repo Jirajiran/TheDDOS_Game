@@ -86,7 +86,6 @@ import { normalizeAngle, turretAlignedForFire } from './vehicleDrive.js';
 import { blockTurretWorldPoints } from '../view/blockArt.js';
 import { getVehicleAnchors } from '../view/vehicleArt.js';
 import { getWeaponFirePivot } from '../view/weaponBtnArt.js';
-import { BULLET_ART_IDS } from '../assets/closedCatalog.js';
 import {
   createEmptyMount,
   FIRE_SYNC,
@@ -117,17 +116,13 @@ function firePivotWorldDelta(weapon, aimRad) {
   };
 }
 
-/** Projectile art from weapon data — never by weapon id whitelist. */
+/** Projectile art from weapon data — authored bulletArtId only, never invented. */
 function resolveBulletArtId(weapon) {
   if (!weapon) return null;
   if (weapon.projectileMode === 'CONTINUOUS_BEAM') return null;
   const raw =
     typeof weapon.bulletArtId === 'string' ? weapon.bulletArtId.trim() : '';
-  if (raw && BULLET_ART_IDS.indexOf(raw) >= 0) return raw;
-  if (raw) return raw;
-  // Closed-catalog defaults by damage kind (pack should set bulletArtId explicitly).
-  if (weapon.damageType === 'EXPLOSION') return 'Bullet_Rpg';
-  return 'Bullet_Tracer_1';
+  return raw || null;
 }
 export function pelletAimOffsetRad(match, unit, pelletIndex, spreadRad, simTime) {
   const tick = Math.floor(((simTime != null ? simTime : match.simTime) || 0) * 60);
@@ -846,7 +841,8 @@ export function decideTurretActions(match) {
 
 function vehicleTurretWorldPoints(vehicle) {
   const anchors = getVehicleAnchors(
-    vehicle.driverUnitId != null ? 'Driven' : 'Empty'
+    vehicle.driverUnitId != null ? 'Driven' : 'Empty',
+    vehicle.artId
   );
   // Pivot_turrent only — empty list if none (do not fire from seat/origin).
   const locals =

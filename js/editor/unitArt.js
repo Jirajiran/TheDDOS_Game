@@ -11,8 +11,10 @@ import {
   customUnitSkinKey,
   ITEM_HOLD_FILE,
   listClosedModelGroupIds,
+  listDiscoveredGroups,
   resolvePartsFromSkinGroupId,
   resolvePreviewArtGroupId,
+  resolveDiscoveredGroupId,
   resolveUnitParts,
   UNIT_RIG_GROUP_ID,
   ICON_ITEM_FILE,
@@ -316,24 +318,109 @@ export function readPivotFireLocal(root) {
   return null;
 }
 
-/** Detach Bg_light_on* groups for top overlay; hide light_off if present. */
+/** Gimmick light art (drawn in-game with Hard Light blend). Off variants rest. */
+const GIMMICK_LIGHT_RE = /light/i;
+const GIMMICK_LIGHT_OFF_RE = /light.*(_off|off)$|(_off|off).*light/i;
+
+/** Detach light_* / *Light*_* groups for top overlay; hide *_off if present. */
 function extractLightOverlay(root) {
   if (!root) return [];
   const lights = [];
   const nodes = root.querySelectorAll('[id]');
   for (let i = 0; i < nodes.length; i++) {
     const el = nodes[i];
-    const id = String(el.getAttribute('id') || '').replace(/(_FL)+$/g, '');
-    if (/^Bg_light_on/i.test(id) || /^light_on$/i.test(id)) {
-      lights.push(el);
-    } else if (/^Bg_light_off/i.test(id) || /^light_off$/i.test(id)) {
+    const base = String(el.getAttribute('id') || '').replace(/(_FL)+$/g, '');
+    if (/^Grimmick_Acton_/i.test(base) || /^Grimmic_Sensor$/i.test(base)) continue;
+    if (GIMMICK_LIGHT_OFF_RE.test(base)) {
       el.setAttribute('display', 'none');
+    } else if (GIMMICK_LIGHT_RE.test(base)) {
+      lights.push(el);
     }
   }
   for (let i = 0; i < lights.length; i++) {
     if (lights[i].parentNode) lights[i].parentNode.removeChild(lights[i]);
   }
   return lights;
+}
+
+/** Gimmick barrel art (drawn in-game with recoil offset). */
+const GIMMICK_BARREL_RE = /^Grimmick?_(Barrel|PreBullet)/i;
+
+export function isGimmickLightId(id) {
+  const base = String(id || '').replace(/(_FL)+$/g, '');
+  if (/^Grimmick_Acton_/i.test(base) || /^Grimmic_Sensor$/i.test(base)) return false;
+  return GIMMICK_LIGHT_RE.test(base) && !GIMMICK_LIGHT_OFF_RE.test(base);
+}
+
+export function isGimmickBarrelId(id) {
+  const base = String(id || '').replace(/(_FL)+$/g, '');
+  return GIMMICK_BARREL_RE.test(base) && !GIMMICK_LIGHT_RE.test(base);
+}
+
+/**
+ * Detach gimmick light + barrel parts from a clone for separate sidecar
+ * bakes. Missing parts are fine — returns empty lists, never throws.
+ */
+export function detachGimmickSidecars(root) {
+  const lights = [];
+  const barrels = [];
+  if (!root) return { lights, barrels };
+  // Detached nodes lose the root transform (SizeView-normalize −sv) — wrap
+  // each in a <g> carrying it so sidecars share the main bake frame 1:1.
+  const rootTransform = root.getAttribute && root.getAttribute('transform');
+  const wrapNode = (el) => {
+    if (!rootTransform || rootTransform === 'matrix(1,0,0,1,0,0)') return el;
+    const g = document.createElementNS(SVG_NS, 'g');
+    g.setAttribute('transform', rootTransform);
+    g.appendChild(el);
+    return g;
+  };
+  const nodes = Array.prototype.slice.call(root.querySelectorAll('[id]'));
+  for (let i = 0; i < nodes.length; i++) {
+    const el = nodes[i];
+    if (!el || !el.parentNode) continue;
+    const id = el.getAttribute('id') || '';
+    if (isGimmickLightId(id)) {
+      el.parentNode.removeChild(el);
+      lights.push(wrapNode(el));
+    } else if (isGimmickBarrelId(id)) {
+      el.parentNode.removeChild(el);
+      barrels.push(wrapNode(el));
+    }
+  }
+  return { lights, barrels };
+}
+
+/**
+ * Rasterize detached gimmick parts as sidecars sharing the MAIN bake frame
+ * (opts.metricsOverride) so game draws can composite them 1:1 with the hull.
+ * light → Hard Light overlay; barrel → recoil-offset overlay.
+ */
+async function buildGimmickSidecars(parsed, sidecars, sizeViewGroupId, opts) {
+  const out = { light: null, barrel: null };
+  if (!parsed || !sidecars) return out;
+  const jobs = [
+    ['light', sidecars.lights || []],
+    ['barrel', sidecars.barrels || []],
+  ];
+  for (let i = 0; i < jobs.length; i++) {
+    const kind = jobs[i][0];
+    const nodes = jobs[i][1];
+    if (!nodes.length) continue;
+    try {
+      out[kind] = await rasterNodesToEntry(parsed, nodes, sizeViewGroupId || '', {
+        extraDefs: (opts && opts.extraDefs) || [],
+        footprint: (opts && opts.footprint) || null,
+        metricsOverride: (opts && opts.metricsOverride) || null,
+        // Gradient light keeps smooth alpha; barrel keeps hard pixel alpha.
+        smoothAlpha: kind === 'light',
+      });
+    } catch (err) {
+      console.warn('[artPool] gimmick sidecar bake skipped:', err && err.message);
+      out[kind] = null;
+    }
+  }
+  return out;
 }
 
 function wrapTransformed(nodes, scale, ox, oy) {
@@ -378,7 +465,7 @@ function countSizeViewMarkers(root) {
   for (let i = 0; i < nodes.length; i++) {
     const id = String(nodes[i].getAttribute('id') || '').replace(/(_FL)+$/g, '');
     // Match SizeView / SizeView_1..N only — not SizeViewArm.
-    if (/^SizeView(_\d+)?$/i.test(id)) n += 1;
+    if (/^SizeView([_-]\d+)?$/i.test(id)) n += 1;
   }
   return n;
 }
@@ -397,6 +484,48 @@ function expandCellForFootprint(cell, footprint) {
     w: cell.w * fw,
     h: cell.h * fh,
   };
+}
+
+
+/**
+ * Clamp a measured SizeView size to whole 64px cells. Measured values carry
+ * drawing-software fractions (63.5 / 127.5 / 128.1) — snap with round(size/64)
+ * (min 1) so size math always runs on exact cells × 64.
+ */
+function clampCellsFromSize(sizeW, sizeH) {
+  const w = Number(sizeW);
+  const h = Number(sizeH);
+  return {
+    w: Number.isFinite(w) && w > 0 ? Math.max(1, Math.round(w / 64)) : 1,
+    h: Number.isFinite(h) && h > 0 ? Math.max(1, Math.round(h / 64)) : 1,
+  };
+}
+
+/** Authored SizeView cells of an art group (clamped), or null when unmeasurable. */
+function artCellsFromMeasureBox(sv) {
+  if (!sv || typeof sv !== 'string') return null;
+  const parts = sv.split(/\s+/).map(Number);
+  if (parts.length < 4 || !(parts[2] > 0) || !(parts[3] > 0)) return null;
+  return clampCellsFromSize(parts[2], parts[3]);
+}
+
+/**
+ * Canonical cells for a structure record: its art group's authored SizeView
+ * cells (clamped), falling back to record footprint only when the art is
+ * unmeasurable (no artId / unknown group). Pool keys and entry footW/footH
+ * both come from here so bake, map sprite, and Live Preview grid agree.
+ */
+function structureArtCells(pack, itemRecord) {
+  const artId = resolveBlockArtId(itemRecord);
+  if (artId && pack) {
+    const resolved = resolvePreviewArtGroupId(artId) || artId;
+    const parsed = getParsedArtForGroup(pack, resolved);
+    if (parsed) {
+      const cells = artCellsFromMeasureBox(measureSizeViewBox(parsed, resolved));
+      if (cells) return cells;
+    }
+  }
+  return itemFootprint(itemRecord);
 }
 
 /**
@@ -719,8 +848,9 @@ export function resolveActiveWearSpec(doc, unitRecord) {
 
 function isSizeViewId(id) {
   const base = String(id || '').replace(/(_FL)+$/g, '');
-  // SizeView / SizeView_1..N — not SizeViewArm (arm-local cell).
-  return /^SizeView(_\d+)?$/i.test(base);
+  // SizeView / SizeView_1..N / SizeView-2..N (Illustrator suffix) — not
+  // SizeViewArm (arm-local cell). Mirrors closedCatalog + gameplay probe.
+  return /^SizeView([_-]\d+)?$/i.test(base);
 }
 
 /** Animated gimmick parts — detach for separate bake (both Grimmic_ / Grimmick_). */
@@ -849,6 +979,11 @@ export function cloneArtGroup(parsed, groupId) {
   const resolved = resolvePreviewArtGroupId(groupId) || groupId;
   let src = parsed.getElementById(resolved);
   if (!src && resolved !== groupId) src = parsed.getElementById(groupId);
+  // Legacy logical icon ids (Icon_*) → real SVG groups (IconGun_*).
+  if (!src) {
+    const alias = resolveDiscoveredGroupId(groupId) || resolveDiscoveredGroupId(resolved);
+    if (alias) src = parsed.getElementById(alias);
+  }
   if (!src) return null;
   const clone = src.cloneNode(true);
   // Drop catalog artboard placement on root, then align by inner SizeView origin.
@@ -900,7 +1035,10 @@ export function resolveBlockArtId(record) {
 }
 
 export function isTurretWeaponArtId(artId) {
-  return /^Weapon_Turrent_[123]$/i.test(String(artId || ''));
+  const art = String(artId || '');
+  if (!art) return false;
+  if (/^Weapon_.*(?:turret|turrent)/i.test(art)) return true;
+  return listDiscoveredGroups('Weapon_Catalog.svg').indexOf(art + '_Frame_shot') >= 0;
 }
 
 function hideNode(el) {
@@ -1088,7 +1226,7 @@ function findPrimarySizeViewEl(group) {
   const nodes = group.querySelectorAll('[id]');
   for (let i = 0; i < nodes.length; i++) {
     const base = layerIdBase(nodes[i].getAttribute('id') || '');
-    if (/^SizeView(_\d+)?$/i.test(base)) return nodes[i];
+    if (/^SizeView([_-]\d+)?$/i.test(base)) return nodes[i];
   }
   return null;
 }
@@ -1997,6 +2135,8 @@ function tagPoolEntry(entry, meta) {
   if (meta.pivots) entry.pivots = meta.pivots;
   if (meta.sizeSide != null) entry.sizeSide = meta.sizeSide;
   if (meta.kind) entry.kind = meta.kind;
+  if (meta.lightEntry) entry.lightEntry = meta.lightEntry;
+  if (meta.barrelEntry) entry.barrelEntry = meta.barrelEntry;
   ensureEntryImage(entry);
   return entry;
 }
@@ -2193,10 +2333,13 @@ export function ensureStructurePoolEntry(pack, doc, itemRecord, onReady, opts) {
     itemRecord.weaponId ? weaponRecordOf(doc, itemRecord.weaponId) : null;
   const gunGroup = weapon ? resolveMountGunGroup(weapon) : '';
   const fp = itemFootprint(itemRecord);
+  const cells = structureArtCells(pack, itemRecord);
   const swatchKey = artId || recordSwatch(itemRecord);
   // Gameplay prefers hull-only + live guns (SizeView origin). Settings keeps with-gun.
-  const bodyKey = artPoolKeyStructure(swatchKey, '', fp.w, fp.h);
-  const key = artPoolKeyStructure(swatchKey, gunGroup, fp.w, fp.h);
+  // Pool keys use canonical art cells (same values tagged as footW/footH) —
+  // record footprint never enters the key when the art measures.
+  const bodyKey = artPoolKeyStructure(swatchKey, '', cells.w, cells.h);
+  const key = artPoolKeyStructure(swatchKey, gunGroup, cells.w, cells.h);
 
   async function bakeStructure(includeGuns) {
 
@@ -2212,7 +2355,11 @@ export function ensureStructurePoolEntry(pack, doc, itemRecord, onReady, opts) {
 
     let sizeSide = 64;
 
+    let artCells = null;
+
     let lightLayers = [];
+
+    let gimmickSidecars = { lights: [], barrels: [] };
 
     if (artId) {
 
@@ -2232,55 +2379,20 @@ export function ensureStructurePoolEntry(pack, doc, itemRecord, onReady, opts) {
 
         const sv = measureSizeViewBox(blockParsed, resolved);
 
-        let glyphIsFootprintSized = false;
+        // Authored cells from the SizeView union, clamped to whole 64px cells
+        // (measured 127.5/128.1 -> 2). Art is drawn at exactly this many cells —
+        // record footprint never stretches it (forced by art, uniform scale 1).
+        artCells = artCellsFromMeasureBox(sv);
+        if (artCells) sizeSide = 64;
 
-        if (sv && typeof sv === 'string') {
-
-          const parts = sv.split(/\s+/).map(Number);
-
-          if (parts.length >= 4) {
-
-            // Union may be SizeView_1..9 — one cell ≈ union / footprint.
-
-            const uw = Math.max(parts[2], 1);
-
-            const uh = Math.max(parts[3], 1);
-
-            sizeSide = Math.max(uw / fp.w, uh / fp.h, 1);
-
-            // Absolute anchor: one block cell is 64 SizeView units. A glyph
-            // spanning >= 64×min(footprint) is already authored at full
-            // footprint size (Block_Base: 192 = 3×64) — never scale it up.
-
-            const minSpan = Math.min(uw, uh);
-            const smallestFoot = Math.min(
-              Math.max(1, fp.w | 0),
-              Math.max(1, fp.h | 0)
-            );
-            if (smallestFoot > 1 && minSpan >= 64 * smallestFoot * 0.75) {
-              glyphIsFootprintSized = true;
-              sizeSide = Math.max(minSpan / smallestFoot, 1);
-            }
-
-          }
-
-        }
-
-        lightLayers = extractLightOverlay(block);
+        gimmickSidecars = detachGimmickSidecars(block);
 
         const svCount = countSizeViewMarkers(block);
         hideMeasures(block);
 
-        // Single SizeView art + footprint W×H → scale the art (not only the collider frame).
-        if (svCount <= 1 && (fp.w > 1 || fp.h > 1) && !glyphIsFootprintSized) {
-          nodes.push(wrapScaledXY([block], fp.w, fp.h, 0, 0));
-          pivots = pivots.map((p) => ({
-            x: p.x * fp.w,
-            y: p.y * fp.h,
-          }));
-        } else {
-          nodes.push(block);
-        }
+        // Art keeps its authored SizeView size verbatim (uniform, no per-axis
+        // stretch to record footprint) — pivots stay in authored units.
+        nodes.push(block);
 
         defsList.push(blockParsed.querySelector('defs'));
 
@@ -2304,6 +2416,17 @@ export function ensureStructurePoolEntry(pack, doc, itemRecord, onReady, opts) {
 
         if (!gun) break;
 
+        // Detach barrel gimmick from a raw clone → recoil sidecar (missing = skip).
+        const rawGun = weaponCloneWithSizeView(
+          getParsedArtForGroup(pack, gunGroup),
+          gunGroup
+        );
+        if (rawGun) {
+          const gunSide = detachGimmickSidecars(rawGun);
+          const barrelsHere = gunSide.barrels.map((b) => wrapTransformed([b], 1, spots[p].x, spots[p].y));
+          for (let bi = 0; bi < barrelsHere.length; bi++) gimmickSidecars.barrels.push(barrelsHere[bi]);
+        }
+
         // scale 1 = authored SizeView; same weaponId at every Pivot_turrent.
 
         nodes.push(wrapTransformed([gun], 1, spots[p].x, spots[p].y));
@@ -2322,13 +2445,7 @@ export function ensureStructurePoolEntry(pack, doc, itemRecord, onReady, opts) {
 
     }
 
-    // Light on = top overlay play layer.
-
-    for (let i = 0; i < lightLayers.length; i++) {
-
-      nodes.push(lightLayers[i]);
-
-    }
+    // Light gimmicks bake as separate Hard Light sidecars — NOT in main nodes.
 
     let entry = null;
 
@@ -2344,9 +2461,9 @@ export function ensureStructurePoolEntry(pack, doc, itemRecord, onReady, opts) {
 
       bg.setAttribute('y', '0');
 
-      bg.setAttribute('width', String(64 * fp.w));
+      bg.setAttribute('width', String(64 * cells.w));
 
-      bg.setAttribute('height', String(64 * fp.h));
+      bg.setAttribute('height', String(64 * cells.h));
 
       bg.setAttribute('fill', cssColor(recordSwatch(itemRecord)));
 
@@ -2370,11 +2487,28 @@ export function ensureStructurePoolEntry(pack, doc, itemRecord, onReady, opts) {
 
     }
 
+    let sidecarLight = null;
+    let sidecarBarrel = null;
+    if (entry && (gimmickSidecars.lights.length || gimmickSidecars.barrels.length)) {
+      const side = await buildGimmickSidecars(measureParsed, gimmickSidecars, sizeViewId, {
+        extraDefs: defsList.filter((d) => d && d !== measureParsed.querySelector('defs')),
+        footprint: fp,
+        metricsOverride: {
+          frameSide: entry.frameSide,
+          cellSide: entry.cellSide,
+          cx: entry.cx,
+          cy: entry.cy,
+        },
+      });
+      sidecarLight = side.light;
+      sidecarBarrel = side.barrel;
+    }
+
     return tagPoolEntry(entry, {
 
-      footW: fp.w,
+      footW: cells.w,
 
-      footH: fp.h,
+      footH: cells.h,
 
       pivots: pivots.slice(),
 
@@ -2383,6 +2517,10 @@ export function ensureStructurePoolEntry(pack, doc, itemRecord, onReady, opts) {
       kind: 'structure',
 
       bakedGuns: !!includeGuns && !!gunGroup,
+
+      lightEntry: sidecarLight,
+
+      barrelEntry: sidecarBarrel,
 
     });
 
@@ -2539,28 +2677,14 @@ export function composeVehicleLayerNodes(pack, record, doc) {
   if (!turrets.length) turrets = pivotLocalOffsets(hull, 'Pivot_turrent');
   if (!turrets.length) turrets = pivotLocalOffsets(hull, 'Pivot_Turret');
   // No authored turret pivot → no gun layer (never drop a gun on the seat origin).
-  const lightLayers = extractLightOverlay(hull);
+  const gimmickSidecars = detachGimmickSidecars(hull);
   const fp = itemFootprint(record);
   const svCount = countSizeViewMarkers(hull);
   hideMeasures(hull);
 
-  // Single SizeView + pack footprint W×H → scale hull (same contract as Block bake).
-  let scaleX = 1;
-  let scaleY = 1;
-  if (svCount <= 1 && (fp.w > 1 || fp.h > 1)) {
-    scaleX = fp.w;
-    scaleY = fp.h;
-    if (seat) {
-      seat.x *= scaleX;
-      seat.y *= scaleY;
-    }
-    turrets = turrets.map((p) => (p ? { x: p.x * scaleX, y: p.y * scaleY } : p));
-  }
-
-  const layers =
-    scaleX !== 1 || scaleY !== 1
-      ? [wrapScaledXY([hull], scaleX, scaleY, 0, 0)]
-      : [hull];
+  // Hull keeps authored SizeView verbatim — record footprint never stretches
+  // it per-axis (same forced-by-art contract as Block bake).
+  const layers = [hull];
   const defsList = [vehicleParsed.querySelector('defs')];
 
   let skinId = '-';
@@ -2617,6 +2741,13 @@ export function composeVehicleLayerNodes(pack, record, doc) {
       if (!gunGroup) continue;
       const gun = cloneWeaponFromPack(pack, gunGroup);
       if (!gun) continue;
+      const rawGun = weaponCloneWithSizeView(getParsedArtForGroup(pack, gunGroup), gunGroup);
+      if (rawGun) {
+        const gunSide = detachGimmickSidecars(rawGun);
+        for (let bi = 0; bi < gunSide.barrels.length; bi++) {
+          gimmickSidecars.barrels.push(wrapTransformed([gunSide.barrels[bi]], 1, turrets[t].x, turrets[t].y));
+        }
+      }
       layers.push(wrapTransformed([gun], 1, turrets[t].x, turrets[t].y));
       const gunDefs = defsForArtGroup(pack, gunGroup);
       if (gunDefs) defsList.push(gunDefs);
@@ -2624,9 +2755,7 @@ export function composeVehicleLayerNodes(pack, record, doc) {
   }
   const gunGroup = gunGroups.filter(Boolean).join('|') || '';
 
-  for (let i = 0; i < lightLayers.length; i++) {
-    layers.push(lightLayers[i]);
-  }
+  // Hull light + gun barrels bake as sidecars (Hard Light / recoil), not in main.
 
   return {
     artId,
@@ -2634,6 +2763,7 @@ export function composeVehicleLayerNodes(pack, record, doc) {
     skinId,
     wearKey,
     gunGroup,
+    gimmickSidecars,
     layers,
     defsList,
     vehicleParsed,
@@ -2685,11 +2815,32 @@ export function ensureVehiclePoolEntry(pack, record, doc, onReady, opts) {
       ),
       footprint: fp,
     });
+    let sideLight = null;
+    let sideBarrel = null;
+    const vSide = again.gimmickSidecars || { lights: [], barrels: [] };
+    if (entry && (vSide.lights.length || vSide.barrels.length)) {
+      const side = await buildGimmickSidecars(again.vehicleParsed, vSide, again.hullId, {
+        extraDefs: again.defsList.filter(
+          (d) => d && d !== again.vehicleParsed.querySelector('defs')
+        ),
+        footprint: fp,
+        metricsOverride: {
+          frameSide: entry.frameSide,
+          cellSide: entry.cellSide,
+          cx: entry.cx,
+          cy: entry.cy,
+        },
+      });
+      sideLight = side.light;
+      sideBarrel = side.barrel;
+    }
     return tagPoolEntry(entry, {
-      footW: fp.w,
-      footH: fp.h,
+      footW: artCellsFromMeasureBox(measureSizeViewBox(vehicleParsed, hullId))?.w ?? fp.w,
+      footH: artCellsFromMeasureBox(measureSizeViewBox(vehicleParsed, hullId))?.h ?? fp.h,
       pivots: again.turretPivots || [],
       kind: 'vehicle',
+      lightEntry: sideLight,
+      barrelEntry: sideBarrel,
     });
     },
     { promoteGameplay: target.promoteGameplay, pendTag: target.tag }
@@ -2705,7 +2856,7 @@ export function composeStructureLayers(parsed, doc, itemRecord, pack) {
 
   const swatch = cssColor(recordSwatch(itemRecord));
 
-  const fp = itemFootprint(itemRecord);
+  const fp = structureArtCells(pack, itemRecord);
 
   const artId = resolveBlockArtId(itemRecord);
 
@@ -2731,6 +2882,8 @@ export function composeStructureLayers(parsed, doc, itemRecord, pack) {
 
   bg.setAttribute('y', '0');
 
+  // Canonical art cells (repositioned to the probed cell box below) —
+  // never record footprint.
   bg.setAttribute('width', String(64 * fp.w));
 
   bg.setAttribute('height', String(64 * fp.h));
@@ -2778,15 +2931,8 @@ export function composeStructureLayers(parsed, doc, itemRecord, pack) {
       const svCount = countSizeViewMarkers(block);
       hideMeasures(block);
 
-      if (svCount <= 1 && (fp.w > 1 || fp.h > 1)) {
-        host.appendChild(wrapScaledXY([block], fp.w, fp.h, 0, 0));
-        pivots = pivots.map((p) => ({
-          x: p.x * fp.w,
-          y: p.y * fp.h,
-        }));
-      } else {
-        host.appendChild(block);
-      }
+      // Authored SizeView verbatim — no per-axis stretch to record footprint.
+      host.appendChild(block);
 
       const srcDefs = blockParsed.querySelector('defs');
 
@@ -2862,10 +3008,12 @@ export function composeStructureLayers(parsed, doc, itemRecord, pack) {
 
   // Multi SizeView_1..N (Base 3×3) = authored true size; don't multiply footprint again.
 
-  if ((metrics.sizeCount || 0) <= 1) {
-
-    cell = expandCellForFootprint(cell, fp) || cell;
-
+  if (cell && cell.w > 0 && cell.h > 0) {
+    // Snap the measured union to canonical whole cells (63.5/127.5/128.1 -> cells×64).
+    const cells = clampCellsFromSize(cell.w, cell.h);
+    const cxCell = cell.x + cell.w * 0.5;
+    const cyCell = cell.y + cell.h * 0.5;
+    cell = { x: cxCell - (cells.w * 64) / 2, y: cyCell - (cells.h * 64) / 2, w: cells.w * 64, h: cells.h * 64 };
   }
 
   bg.setAttribute('x', String(cell.x));
@@ -3235,12 +3383,27 @@ export function poolSpriteImage(entry, x, y, width, height, facingRad) {
   const footW = Math.max(1, entry.footW != null ? entry.footW | 0 : 1);
   const footH = Math.max(1, entry.footH != null ? entry.footH | 0 : 1);
   // One SizeView cell maps across footprint; pad/overflow expands equally around it.
-  const cellWorld = Math.min(width / footW, height / footH);
+  // Uniform scale from authored cells: width axis decides (height follows) —
+  // the same formula as gameplay drawBlockHull (destW / (cellsW × 64)).
+  const cellWorld = width > 0 ? width / footW : height > 0 ? height / footH : cell;
   const useScale = cellWorld / Math.max(1, cell);
-  const frameCellsX = fw / Math.max(1, cell);
-  const frameCellsY = fh / Math.max(1, cell);
-  const ox = x - ((frameCellsX - footW) * 0.5) * cellWorld;
-  const oy = y - ((frameCellsY - footH) * 0.5) * cellWorld;
+  // Anchor on the canonical foot box (cells × cellSide at the SizeView union
+  // center, stamped at bake time) so art centering matches gameplay even
+  // when content overflows the frame asymmetrically. Legacy entries without
+  // the stamp fall back to centering the whole square frame on the dest.
+  const footOffX = entry.footOffX != null && isFinite(entry.footOffX) ? entry.footOffX : null;
+  const footOffY = entry.footOffY != null && isFinite(entry.footOffY) ? entry.footOffY : null;
+  let ox;
+  let oy;
+  if (footOffX != null && footOffY != null) {
+    ox = x - footOffX * useScale;
+    oy = y - footOffY * useScale;
+  } else {
+    const frameCellsX = fw / Math.max(1, cell);
+    const frameCellsY = fh / Math.max(1, cell);
+    ox = x - ((frameCellsX - footW) * 0.5) * cellWorld;
+    oy = y - ((frameCellsY - footH) * 0.5) * cellWorld;
+  }
 
   const g = document.createElementNS(SVG_NS, 'g');
   g.setAttribute('class', 'map-art-pool');
@@ -3501,6 +3664,12 @@ function measureMountedArt(parsed, nodes, sizeViewGroupId, extraDefs, footprint)
           ? iconSide
           : fallbackSide;
 
+  // Canonical cell: a probed SizeView is always exactly 64 units per cell
+  // (measured 63.994/127.5/128.1 snaps to whole cells) — never a raw fraction.
+  if (!isIconMeasure && probe.union && probe.count > 0) {
+    cellSide = 64;
+  }
+
   let footCell = probe.union;
 
 
@@ -3511,61 +3680,17 @@ function measureMountedArt(parsed, nodes, sizeViewGroupId, extraDefs, footprint)
 
     cy = footCell.y + footCell.h / 2;
 
-    // Base SizeView_1..9 already authored as true W×H — do not multiply footprint again.
-
-    // Only invent expansion when art has a single SizeView but pack footprint is larger.
-
-    // ...unless that single SizeView is ALREADY authored at the full
-    // footprint size (Block_Base: one 192×192 SizeView glyph = 3×3 cells).
-    // Multiplying again frames it as 9×9, shrinking the art to 1/3 and
-    // shifting the placement anchor. Absolute anchor: one block cell is
-    // 64 SizeView units, so a footprint-authored glyph spans
-    // >= 64 × min(footprint) — never expand those. (cellSide cannot be
-    // the yardstick here: for a footprint glyph it IS the glyph size.)
-
-    const glyphIsFootprintSized =
-      probe.count <= 1 &&
-      footprint &&
-      Math.min(
-        (footprint.w != null ? footprint.w : 1) | 0,
-        (footprint.h != null ? footprint.h : 1) | 0
-      ) > 1 &&
-      Math.min(footCell.w, footCell.h) >=
-        Math.min(
-          (footprint.w != null ? footprint.w : 1) | 0,
-          (footprint.h != null ? footprint.h : 1) | 0
-        ) *
-          64 *
-          0.75;
-
-    if (glyphIsFootprintSized) {
-      // One cell = union span / footprint (not the whole glyph), so the
-      // preview grid + placement treat the glyph as fw×fh blocks of 64.
-      const fw = Math.max(1, (footprint.w != null ? footprint.w : 1) | 0);
-      const fh = Math.max(1, (footprint.h != null ? footprint.h : 1) | 0);
-      cellSide = Math.max(footCell.w / fw, footCell.h / fh, 1);
-    }
-
-    if (probe.count <= 1 && footprint && !glyphIsFootprintSized) {
-
-      const one = {
-
-        x: cx - cellSide / 2,
-
-        y: cy - cellSide / 2,
-
-        w: cellSide,
-
-        h: cellSide,
-
+    // Forced by art: the measured union snaps to canonical whole cells
+    // (round(size/64) × 64, exact integers) — record footprint never expands,
+    // stretches, or re-frames it. Raw fractions (63.5/127.5/128.1) die here.
+    if (!isIconMeasure) {
+      const cells = clampCellsFromSize(footCell.w, footCell.h);
+      footCell = {
+        x: cx - (cells.w * 64) / 2,
+        y: cy - (cells.h * 64) / 2,
+        w: cells.w * 64,
+        h: cells.h * 64,
       };
-
-      footCell = expandCellForFootprint(one, footprint) || footCell;
-
-      cx = footCell.x + footCell.w / 2;
-
-      cy = footCell.y + footCell.h / 2;
-
     }
 
   } else if (content && content.w > 0 && content.h > 0) {
@@ -3582,24 +3707,10 @@ function measureMountedArt(parsed, nodes, sizeViewGroupId, extraDefs, footprint)
         w: cellSide,
         h: cellSide,
       };
-    } else if (footprint) {
-
-      footCell = expandCellForFootprint(
-
-        { x: cx - cellSide / 2, y: cy - cellSide / 2, w: cellSide, h: cellSide },
-
-        footprint
-
-      );
-
-      if (footCell) {
-
-        cx = footCell.x + footCell.w / 2;
-
-        cy = footCell.y + footCell.h / 2;
-
-      }
-
+    } else {
+      // No SizeView probed: one canonical cell at the content center —
+      // footprint does not invent extra cells.
+      footCell = { x: cx - cellSide / 2, y: cy - cellSide / 2, w: cellSide, h: cellSide };
     }
 
   }
@@ -3654,10 +3765,11 @@ function measureMountedArt(parsed, nodes, sizeViewGroupId, extraDefs, footprint)
     frameSide = Math.ceil(frameSide / cellSide) * cellSide;
   }
 
-  // Preview grid uses footprint + 1-cell pad ring — bake must cover that span too.
-  if (!isIconMeasure && footprint && cellSide > 0) {
-    const fw = Math.max(1, (footprint.w != null ? footprint.w : 1) | 0);
-    const fh = Math.max(1, (footprint.h != null ? footprint.h : 1) | 0);
+  // Preview pad ring is 1 cell around the AUTHORED cells — bake covers that
+  // span (canonical cells from the clamped footCell, not record footprint).
+  if (!isIconMeasure && footCell && cellSide > 0) {
+    const fw = Math.max(1, Math.round(footCell.w / 64));
+    const fh = Math.max(1, Math.round(footCell.h / 64));
     const minCells = Math.max(fw, fh) + 2;
     frameSide = Math.max(frameSide, minCells * cellSide);
   } else if (isIconMeasure && cellSide > 0) {
@@ -3683,13 +3795,10 @@ async function rasterNodesToEntry(parsed, nodes, sizeViewGroupId, opts) {
   for (let i = 0; i < nodes.length; i++) {
     if (nodes[i]) fresh.push(nodes[i].cloneNode(true));
   }
-  const metrics = measureMountedArt(
-    parsed,
-    fresh,
-    sizeViewGroupId,
-    extraDefs,
-    footprint
-  );
+  // Sidecar bakes pass metricsOverride so light/barrel share the main frame.
+  const metrics =
+    (opts && opts.metricsOverride) ||
+    measureMountedArt(parsed, fresh, sizeViewGroupId, extraDefs, footprint);
   if (!metrics || !(metrics.frameSide > 0) || !(metrics.cellSide > 0)) return null;
 
   const framePx = Math.max(
@@ -3721,13 +3830,30 @@ async function rasterNodesToEntry(parsed, nodes, sizeViewGroupId, opts) {
   svg.setAttribute('shape-rendering', 'crispEdges');
 
   const xml = new XMLSerializer().serializeToString(svg);
-  const entry = await rasterSvgXmlToEntry(xml, framePx);
+  // Light sidecars keep authored alpha falloff (smoothAlpha) — the binary
+  // alpha cut would turn their gradients into hard discs in-game.
+  const entry = await rasterSvgXmlToEntry(
+    xml,
+    framePx,
+    opts && opts.smoothAlpha ? { keepAlpha: true } : null
+  );
   if (entry) {
     entry.viewBox = viewBox;
     entry.cx = metrics.cx;
     entry.cy = metrics.cy;
     entry.frameSide = metrics.frameSide;
     entry.cellSide = metrics.cellSide;
+    // Foot-box anchor in frame pixels: top-left of the measured foot cell
+    // (canonical cells × cellSide around the union center) inside the bake
+    // frame. poolSpriteImage anchors on this so map centering matches
+    // gameplay drawBlockHull (union-center origin), not the square frame.
+    const fc = metrics.footCell;
+    if (fc && fc.w > 0 && fc.h > 0 && metrics.cellSide > 0) {
+      const frameL = metrics.cx - metrics.frameSide / 2;
+      const frameT = metrics.cy - metrics.frameSide / 2;
+      entry.footOffX = ((fc.x - frameL) / metrics.cellSide) * ART_POOL_PIXEL;
+      entry.footOffY = ((fc.y - frameT) / metrics.cellSide) * ART_POOL_PIXEL;
+    }
   }
   return entry;
 }
@@ -3984,12 +4110,12 @@ export function lookupStructurePoolEntry(pack, doc, itemRecord) {
       ? weaponRecordOf(doc, itemRecord.weaponId)
       : null;
   const gunGroup = weapon ? resolveMountGunGroup(weapon) : '';
-  const fp = itemFootprint(itemRecord);
+  const cells = structureArtCells(pack, itemRecord);
   const key = artPoolKeyStructure(
     artId || recordSwatch(itemRecord),
     gunGroup,
-    fp.w,
-    fp.h
+    cells.w,
+    cells.h
   );
   const local = getArtPool(pack);
   if (local && local.has(key)) return local.get(key);

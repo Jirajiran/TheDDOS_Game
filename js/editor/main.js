@@ -10,6 +10,7 @@ import {
   ITEM_HOLD_FILE,
   UNIT_TEMPLATE_FILE,
   VEHICLE_ART_FILE,
+  discoverArtGroups,
   listThemes,
   loadThemesManifest,
   setActiveTheme,
@@ -254,6 +255,23 @@ async function loadThemeArtIntoPack(pack, onStatus) {
   pack.itemHoldArt = await loadSvgOptional(ITEM_HOLD_FILE(), 'item hold art');
   pack.iconArt = await loadSvgOptional(ICON_ITEM_FILE(), 'icon art');
 
+  // SVG-driven discovery: real art = SizeView+Art_1 (or plate+Art_1), no MockUp.
+  // New groups appear in pickers/previews with no code edit.
+  const discoverInto = (text, file) => {
+    if (!text) return;
+    try {
+      const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
+      if (!doc.querySelector('parsererror')) discoverArtGroups(doc, file);
+    } catch (err) {
+      console.warn('[editor] art discovery skipped', file, err && err.message ? err.message : err);
+    }
+  };
+  discoverInto(pack.blockArt, 'Block_Catalog.svg');
+  discoverInto(pack.vehicleArt, 'Vehicle_Catalog.svg');
+  discoverInto(pack.itemHoldArt, 'Weapon_Catalog.svg');
+  discoverInto(pack.iconArt, 'Icon_Catalog.svg');
+  discoverInto(pack.unitArt, 'Unit_Catalog.svg');
+
   // Editor Ready: catalogs + defs only — no theme-wide bake. Preview/Main pools start empty.
   onStatus('Art catalogs ready…');
   initEmptyArtPools(pack);
@@ -441,7 +459,10 @@ function api() {
     },
     getRulesKey: () => state.rulesKey || 'rule',
     selectRulesKey: (key) => {
-      state.rulesKey = key === 'player' || key === 'armorType' ? key : 'rule';
+      state.rulesKey =
+        key === 'player' || key === 'armorType' || key === 'upgrades' || key === 'dayNight'
+          ? key
+          : 'rule';
     },
     getSelectedUnitId: () => state.sheetIds.unitId,
     selectUnit: (id) => {

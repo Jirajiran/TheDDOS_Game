@@ -93,6 +93,23 @@ function degToRad(deg) {
 }
 
 /**
+ * Canonical SizeView cells from a measured union box string: clamp raw
+ * fractions (63.5/127.5/128.1) to whole 64px cells — same rule as the bake
+ * (measureMountedArt) and gameplay (drawBlockHull). Never record footprint.
+ */
+function cellsFromMeasureBox(sv) {
+  const parts = String(sv || '')
+    .trim()
+    .split(/\s+/)
+    .map(Number);
+  if (parts.length < 4 || !(parts[2] > 0) || !(parts[3] > 0)) return null;
+  return {
+    w: Math.max(1, Math.round(parts[2] / 64)),
+    h: Math.max(1, Math.round(parts[3] / 64)),
+  };
+}
+
+/**
  * Resolve SizeView-space frame matching the Live Preview bake (viewBox / center / cell).
  * Prefers metrics stamped on the preview host from the pool entry.
  */
@@ -110,33 +127,30 @@ function resolvePreviewWorldFrame(host, record, pack) {
       (record && typeof record.artId === 'string' ? record.artId.trim() : '');
     const resolved = artId ? resolvePreviewArtGroupId(artId) || artId : '';
     const parsed = pack && resolved ? getParsedArtForGroup(pack, resolved) : null;
-    const fp = itemFootprint(record);
     const sv = parsed && resolved ? measureSizeViewBox(parsed, resolved) : '';
     const parts = String(sv || '')
       .trim()
       .split(/\s+/)
       .map(Number);
     if (parts.length >= 4 && parts.every(isFinite)) {
-      let x = parts[0];
-      let y = parts[1];
-      let w = Math.max(parts[2], 1);
-      let h = Math.max(parts[3], 1);
-      cellSide = Math.max(w / Math.max(1, fp.w), h / Math.max(1, fp.h), 1);
-      const ocx = x + w / 2;
-      const ocy = y + h / 2;
-      // Single-cell art expanded to footprint W×H (matches structure bake).
-      if (fp.w > 1 || fp.h > 1) {
-        const one = Math.max(w, h, cellSide);
-        if (w <= one * 1.15 && h <= one * 1.15) {
-          w = cellSide * fp.w;
-          h = cellSide * fp.h;
-          x = ocx - w / 2;
-          y = ocy - h / 2;
-        }
-      }
+      const x = parts[0];
+      const y = parts[1];
+      const w = Math.max(parts[2], 1);
+      const h = Math.max(parts[3], 1);
+      // Canonical cells (same formula as the measureMountedArt bake):
+      // cellSide is always 64, the union snaps to whole cells around its
+      // own center, and the frame carries the same +1 cell pad ring the
+      // bake uses. Record footprint never stretches the frame — the
+      // overlay matches the sprite before and after the async bake lands
+      // (the dataset stamp then takes over).
+      cellSide = 64;
+      const cells = cellsFromMeasureBox(sv) || {
+        w: Math.max(1, Math.round(w / 64)),
+        h: Math.max(1, Math.round(h / 64)),
+      };
       cx = x + w / 2;
       cy = y + h / 2;
-      frameSide = Math.max(w, h) * 1.04;
+      frameSide = (Math.max(cells.w, cells.h) + 2) * cellSide;
       viewBox =
         cx - frameSide / 2 + ' ' + (cy - frameSide / 2) + ' ' + frameSide + ' ' + frameSide;
     }
@@ -195,30 +209,10 @@ export function drawMountAimOverlay(host, record, pack) {
   const hostPivots = readHostPivots(host);
   let pivots = hostPivots && hostPivots.length ? hostPivots.slice() : [];
   if (!pivots.length && pack && artId) {
+    // Normalized-clone pivots are SizeView-origin locals — the same space
+    // as the bake frame (union center) and the fallback frame above.
+    // Plotted raw: record footprint never scales them per-axis.
     pivots = listTurretPivotLocals(pack, artId);
-    const fp = itemFootprint(record);
-    // Match structure bake: scale single-cell pivots by footprint W×H.
-    if (pivots.length && (fp.w > 1 || fp.h > 1)) {
-      const span = pivots.reduce(
-        (acc, p) => {
-          if (!p) return acc;
-          return {
-            minX: Math.min(acc.minX, p.x),
-            minY: Math.min(acc.minY, p.y),
-            maxX: Math.max(acc.maxX, p.x),
-            maxY: Math.max(acc.maxY, p.y),
-          };
-        },
-        { minX: Infinity, minY: Infinity, maxX: -Infinity, maxY: -Infinity }
-      );
-      const spanX = span.maxX - span.minX;
-      const spanY = span.maxY - span.minY;
-      if (!(spanX > 8 || spanY > 8)) {
-        pivots = pivots.map((p) =>
-          p ? { x: p.x * fp.w, y: p.y * fp.h } : p
-        );
-      }
-    }
   }
   const mounts = Array.isArray(record.weaponMounts) ? record.weaponMounts : [];
 
@@ -228,7 +222,11 @@ export function drawMountAimOverlay(host, record, pack) {
   } else if (record.senseRadiusPath != null) {
     detectWorld = Number(record.senseRadiusPath) * 64;
   }
-  if (!pivots.length && !mounts.length && !(detectWorld > 0)) return;
+  // The block grid shows for every structure/block preview (known art),
+  // even with no pivots/mounts/detect — aim/arc/pivot marks below keep
+  // their own conditions.
+  const showGrid = !!artId;
+  if (!showGrid && !pivots.length && !mounts.length && !(detectWorld > 0)) return;
 
   if (getComputedStyle(host).position === 'static') {
     host.style.position = 'relative';
@@ -244,14 +242,26 @@ export function drawMountAimOverlay(host, record, pack) {
 
   const strokeScale = Math.max(frame.cellSide / 64, frame.frameSide / 256, 0.5);
 
-  // Uniform tile/chunk grid: footprint centered, +1 cell ring (1x1 -> true 3x3).
+  // Uniform tile/chunk grid: authored cells centered, +1 cell ring (1x1 -> true 3x3).
   // Single stroke set only — no secondary inset border / double hash lines.
-  {
+  if (showGrid) {
     const cell = Math.max(1, frame.cellSide);
     const fp = itemFootprint(record);
-    // Record footprint is SizeView occupancy; stamped bake feet should match after ensure*.
+    // Stamped bake feet are canonical art cells. Before the bake lands,
+    // fall back to cells clamped from the measured SizeView — never fp.
     let footW = fp.w;
     let footH = fp.h;
+    if (!(host.dataset && host.dataset.previewFootW != null) && pack && artId) {
+      const resolvedGrid = resolvePreviewArtGroupId(artId) || artId;
+      const parsedGrid = getParsedArtForGroup(pack, resolvedGrid);
+      const gridCells = parsedGrid
+        ? cellsFromMeasureBox(measureSizeViewBox(parsedGrid, resolvedGrid))
+        : null;
+      if (gridCells) {
+        footW = gridCells.w;
+        footH = gridCells.h;
+      }
+    }
     if (host.dataset && host.dataset.previewFootW != null) {
       const stampedW = Number(host.dataset.previewFootW);
       if (stampedW > 0) footW = stampedW;

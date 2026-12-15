@@ -646,12 +646,15 @@ function lineHead(parent, cells, compact) {
   parent.appendChild(head);
 }
 
-function itemHead(row, withRemove) {
-  const cells = [{ text: 'Item', kind: 'is-grow' }];
+function itemHead(row, withRemove, opts) {
+  const cells = [];
+  if (opts && opts.slotNum) cells.push({ text: '#', kind: 'is-loadout-num' });
+  cells.push({ text: 'Item', kind: 'is-grow' });
   if (row && 'count' in row) cells.push({ text: 'Qty', kind: 'is-short' });
   if (row && 'amount' in row) cells.push({ text: 'Amt', kind: 'is-short' });
   if (row && 'intervalSec' in row) cells.push({ text: 'Sec', kind: 'is-short' });
-  if (row && 'active' in row) cells.push({ text: 'On', kind: 'is-check' });
+  if (row && 'active' in row) cells.push({ text: opts && opts.loadout ? 'Wear' : 'On', kind: 'is-check' });
+  if (opts && opts.loadout) cells.push({ text: 'Held', kind: 'is-check' });
   if (withRemove !== false) cells.push({ text: '', kind: 'is-danger-slot' });
   return cells;
 }
@@ -819,6 +822,14 @@ function renderItemLine(parent, row, ctx, onRemove) {
   line.className = ctx && ctx.loadoutWeapon
     ? 'editor-line is-compact-row editor-loadout-row'
     : 'editor-line is-compact-row';
+  // Loadout slot number — maps 1:1 to currentSlot so the Held radio reads clearly.
+  if (ctx && ctx.loadoutHeld && typeof ctx.loadoutHeld.index === 'number') {
+    const num = document.createElement('span');
+    num.className = 'editor-loadout-num';
+    num.textContent = String(ctx.loadoutHeld.index + 1);
+    num.title = 'Slot ' + (ctx.loadoutHeld.index + 1);
+    line.appendChild(num);
+  }
   // startingLoadout: weapons sheet + items (always), not only after a weapon is already picked.
   let choiceIds = [];
   if (ctx.loadoutWeapon && ctx.choices) {
@@ -914,7 +925,10 @@ function renderItemLine(parent, row, ctx, onRemove) {
     });
     line.appendChild(field('', input, 'is-short'));
   }
-  // Vest / Helmet / Shield / Shield Energy — same On checkbox in unit loadout.
+  // Vest / Helmet / Shield / Shield Energy — Wear checkbox in unit loadout.
+  // Non-wearable rows show a muted dash so the column stays aligned and reads
+  // as intentionally not-applicable instead of a missing field. The `active`
+  // key is still only written on wearable rows.
   const wearable =
     !!(ctx.canWear && row.itemId && ctx.canWear(row.itemId));
   if (ctx.loadoutWeapon) {
@@ -932,10 +946,33 @@ function renderItemLine(parent, row, ctx, onRemove) {
       line.appendChild(field('', input, 'is-check'));
     } else {
       if ('active' in row) delete row.active;
-      const spacer = document.createElement('span');
-      spacer.className = 'is-check';
-      spacer.setAttribute('aria-hidden', 'true');
-      line.appendChild(field('', spacer, 'is-check'));
+      const dash = document.createElement('span');
+      dash.className = 'editor-loadout-nowear';
+      dash.textContent = '—';
+      dash.title = 'Wear applies to Vest / Helmet / Shield only';
+      line.appendChild(field('', dash, 'is-check'));
+    }
+    // Held: this row is the one in hand at spawn (currentSlot). Wear rows and
+    // empty rows cannot be held — disabled with the reason as title.
+    if (ctx.loadoutHeld && typeof ctx.loadoutHeld.index === 'number') {
+      const held = ctx.loadoutHeld;
+      const radio = document.createElement('input');
+      radio.type = 'radio';
+      radio.name = 'editor-loadout-held';
+      radio.checked = held.index === held.currentSlot;
+      if (wearable) {
+        radio.disabled = true;
+        radio.title = 'Worn items are not held — pick a weapon/item row';
+      } else if (!row.itemId) {
+        radio.disabled = true;
+        radio.title = 'Empty slot — pick an item first';
+      } else {
+        radio.title = 'Held at spawn (Slot ' + (held.index + 1) + ')';
+      }
+      radio.addEventListener('change', () => {
+        if (radio.checked) held.setHeld(held.index);
+      });
+      line.appendChild(field('', radio, 'is-check'));
     }
   } else if ('active' in row && wearable) {
     const input = document.createElement('input');
@@ -1715,13 +1752,10 @@ function renderUnitQuickInspector(parent, record, shape, ctx) {
   if (!ownKey(record, 'priorityScore')) record.priorityScore = 5;
   renderUnitField(parent, record, shape, ctx, 'priorityScore', { fullWidth: true });
 
-  if (ownKey(record, 'currentSlot') || ownKey(record, 'startingLoadout')) {
+  if (ownKey(record, 'startingLoadout')) {
     appendDivider(parent);
     appendSectionTitle(parent, 'Loadout (quick)');
-    if (ownKey(record, 'currentSlot')) {
-      renderUnitField(parent, record, shape, ctx, 'currentSlot', { slot: true });
-    }
-    if (ownKey(record, 'startingLoadout') && Array.isArray(record.startingLoadout)) {
+    if (Array.isArray(record.startingLoadout)) {
       const summary = document.createElement('p');
       summary.className = 'editor-note';
       const n = record.startingLoadout.filter((row) => row && row.itemId).length;
@@ -2025,15 +2059,10 @@ function renderUnitSections(parent, record, shape, ctx) {
     }
     parent.appendChild(combat);
   }
-  if (ownKey(record, 'startingLoadout') || ownKey(record, 'currentSlot')) {
+  if (ownKey(record, 'startingLoadout')) {
     const loadoutHost = document.createElement('div');
     loadoutHost.className = 'editor-engage-loadout is-full-row';
-    if (ownKey(record, 'startingLoadout')) {
-      renderUnitField(loadoutHost, record, shape, ctx, 'startingLoadout', { hideTitle: true });
-    }
-    if (ownKey(record, 'currentSlot')) {
-      renderUnitField(loadoutHost, record, shape, ctx, 'currentSlot', { slot: true });
-    }
+    renderUnitField(loadoutHost, record, shape, ctx, 'startingLoadout', { hideTitle: true });
     parent.appendChild(loadoutHost);
   }
   {
@@ -2151,6 +2180,9 @@ function renderObject(parent, record, shape, ctx, isRoot, objOpts) {
     const key = keys[i];
     if (!isRoot && key === 'id' && (record[key] == null || record[key] === '')) continue;
     if (key === 'active' && ctx.canWear && !ctx.canWear(record.itemId)) continue;
+    // currentSlot is edited per-row (Held radio) in the loadout table — never
+    // as a standalone field in the generic loop.
+    if (key === 'currentSlot' && isRoot && Array.isArray(record.startingLoadout)) continue;
     const sample = shape ? shape[key] : undefined;
     const value = record[key] === undefined ? blankLike(sample) : record[key];
     const short = typeof value === 'number' || typeof value === 'boolean';
@@ -2570,8 +2602,21 @@ function renderValue(parent, key, value, sample, setValue, ctx, holder, isRootId
   if (Array.isArray(value)) {
     const owned = Array.isArray(holder[key]);
     const list = owned ? holder[key] : value;
+    const hasHeldSlot =
+      key === 'startingLoadout' && holder && 'currentSlot' in holder;
     const childCtx = Object.assign({}, ctx, {
       loadoutWeapon: key === 'startingLoadout',
+      loadoutHeld: hasHeldSlot
+        ? {
+            index: -1,
+            currentSlot: (Number(holder.currentSlot) || 0) | 0,
+            setHeld(idx) {
+              if (idx === ((Number(holder.currentSlot) || 0) | 0)) return;
+              holder.currentSlot = idx;
+              ctx.touch(true);
+            },
+          }
+        : null,
       touch(structural) {
         if (!owned) holder[key] = list;
         ctx.touch(structural);
@@ -2610,7 +2655,9 @@ function renderValue(parent, key, value, sample, setValue, ctx, holder, isRootId
     const listGrid = document.createElement('div');
     listGrid.className = 'editor-list-grid';
     if (key === 'startingLoadout') listGrid.classList.add('editor-loadout-grid');
-    const rowsHost = useListGrid ? listGrid : block;
+    // Loadout rows go straight into the block as an aligned table (head + rows);
+    // other list grids keep their chip layout.
+    const rowsHost = useListGrid && key !== 'startingLoadout' ? listGrid : block;
     if (kind === 'string') {
       if (skillList && list.length && !useListGrid) {
         lineHead(block, [
@@ -2657,10 +2704,31 @@ function renderValue(parent, key, value, sample, setValue, ctx, holder, isRootId
         key === 'startingLoadout'
           ? Object.assign({}, list[0] || { itemId: '', count: 1 }, { active: false })
           : list[0];
-      if (headSample && !useListGrid) lineHead(block, itemHead(headSample), true);
+      const isLoadout = key === 'startingLoadout';
+      if (headSample && (!useListGrid || isLoadout)) {
+        lineHead(
+          rowsHost,
+          itemHead(headSample, true, {
+            loadout: isLoadout,
+            slotNum: isLoadout && hasHeldSlot,
+          }),
+          true
+        );
+      }
       for (let i = 0; i < list.length; i++) {
+        if (isLoadout && childCtx.loadoutHeld) {
+          childCtx.loadoutHeld.index = i;
+          childCtx.loadoutHeld.currentSlot = (Number(holder.currentSlot) || 0) | 0;
+        }
         renderItemLine(rowsHost, list[i], childCtx, () => {
           list.splice(i, 1);
+          // The held row moved: keep currentSlot on the same item when it
+          // shifts up; removing the held row falls back to the first slot.
+          if (childCtx.loadoutHeld) {
+            const cur = (Number(holder.currentSlot) || 0) | 0;
+            if (i < cur) holder.currentSlot = cur - 1;
+            else if (i === cur) holder.currentSlot = 0;
+          }
           childCtx.touch(true);
         });
       }
@@ -2681,7 +2749,8 @@ function renderValue(parent, key, value, sample, setValue, ctx, holder, isRootId
         rowsHost.appendChild(card);
       }
     }
-    if (useListGrid) block.appendChild(listGrid);
+    if (useListGrid && key !== 'startingLoadout') block.appendChild(listGrid);
+    if (key === 'startingLoadout') block.classList.add('editor-loadout-table');
     if (skillList && list.length >= 3) {
       parent.appendChild(block);
       return;

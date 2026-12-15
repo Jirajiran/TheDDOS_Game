@@ -271,6 +271,8 @@ export function ensureSkillRecord(record) {
             ? 'Produce'
             : t === 'PASS_THROUGH'
               ? 'Spawn'
+            : t === 'UPGRADE_ITEM'
+              ? 'Upgrade'
               : t === 'TAUNT_PULSE' || t === 'SPEED_BOOST' || t === 'SHIELD_OVERCHARGE'
                 ? 'Buff'
                 : 'Damage';
@@ -292,6 +294,58 @@ export function ensureSkillRecord(record) {
     record.activeDurationSec = record.durationSec || 0;
   }
   return record;
+}
+
+/**
+ * The upgrade pulse table (rules.upgrades) — Rules tab shows only
+ * Name + Time; outputId rides along (the "upgraded" thing is really a
+ * NEW item, GameDesign-style). Rows exist ONLY for records ticked
+ * `editorUpgrade` (Weapons + Items), newest tick first. Merge-sync:
+ * existing rows keep their edited timeSec/outputId, new rows seed from
+ * the pack `weapon_upgrades` defaults (or blank output + 15s), rows for
+ * unticked/deleted records are dropped. Any item kind may appear —
+ * `upgrades` is a generic change-one-thing-into-another table.
+ */
+export function syncRulesUpgrades(doc, packUpgrades) {
+  if (!doc || typeof doc !== 'object') return [];
+  if (!doc.rules || typeof doc.rules !== 'object') doc.rules = {};
+  const pack = packUpgrades && typeof packUpgrades === 'object' ? packUpgrades : {};
+  const existing = Object.create(null);
+  const oldRows = Array.isArray(doc.rules.upgrades) ? doc.rules.upgrades : [];
+  for (let i = 0; i < oldRows.length; i++) {
+    const r = oldRows[i];
+    const id = r && (r.itemId || r.inputId);
+    if (id) existing[id] = r;
+  }
+  const ticked = [];
+  const sheets = [doc.weapons, doc.items];
+  for (let s = 0; s < sheets.length; s++) {
+    const map = sheets[s] || {};
+    const keys = Object.keys(map);
+    for (let i = 0; i < keys.length; i++) {
+      const rec = map[keys[i]];
+      if (!rec || rec.pending || rec.editorUpgrade !== true) continue;
+      const id = typeof rec.id === 'string' && rec.id ? rec.id : keys[i];
+      if (id) ticked.push({ id, at: Number(rec.editorUpgradeAt) || 0 });
+    }
+  }
+  ticked.sort((a, b) => b.at - a.at);
+  const rows = [];
+  for (let i = 0; i < ticked.length; i++) {
+    const id = ticked[i].id;
+    const prev = existing[id];
+    const seed = pack[id] || {};
+    rows.push({
+      itemId: id,
+      outputId: (prev && prev.outputId) || seed.resultWeaponId || seed.outputId || '',
+      timeSec:
+        prev && Number(prev.timeSec) > 0
+          ? Number(prev.timeSec)
+          : Number(seed.upgradeTimeSec != null ? seed.upgradeTimeSec : seed.timeSec) || 15,
+    });
+  }
+  doc.rules.upgrades = rows;
+  return rows;
 }
 
 function sanitizeCatalogSkills(skills) {
@@ -339,6 +393,7 @@ export function sanitizeMapDocCore(rawDoc) {
   if (!doc.items || typeof doc.items !== 'object') doc.items = {};
   if (!doc.skills || typeof doc.skills !== 'object') doc.skills = {};
   if (!doc.rules || typeof doc.rules !== 'object') doc.rules = {};
+  if (!Array.isArray(doc.rules.upgrades)) doc.rules.upgrades = [];
   if (!doc.aiTemplates || typeof doc.aiTemplates !== 'object') doc.aiTemplates = {};
   sanitizeCatalogUnits(doc.units);
   sanitizeCatalogSkills(doc.skills);
@@ -422,7 +477,7 @@ export function createDefaultMapDocCore(name, cols, rows, opts) {
     weapons: base.weapons || {},
     items: base.items || {},
     skills: base.skills || {},
-    rules: base.rules || {},
+    rules: Object.assign({ upgrades: [] }, base.rules || {}),
     teams: teams,
     damageMatrix: base.damageMatrix,
     navGraph: { nodes: [], edges: [] },

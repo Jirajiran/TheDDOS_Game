@@ -166,6 +166,7 @@ export function createPlaySession(hub) {
         hasWeapon: isWeaponSlot(slot),
         ammoInMag: isWeaponSlot(slot) ? (slot.ammoInMag != null ? slot.ammoInMag : 0) : null,
         simTimeSec: match.simTime != null ? match.simTime : match.time || 0,
+        dayConfig: match.dayConfig || null,
         enemiesPresent: (match.enemiesAlive || 0) > 0,
         slots: match.inventory || [],
         activeHotbar: match.activeHotbar || 0,
@@ -321,7 +322,7 @@ export function createPlaySession(hub) {
         state.pendingTake = null;
         if (pend.kind === 'gen') {
           actions = actions.concat([
-            makeTakeGenAction(playerId, pend.blockId),
+            makeTakeGenAction(playerId, pend.blockId, Infinity, pend.itemId || undefined),
           ]);
         } else if (pend.kind === 'base') {
           actions = actions.concat([

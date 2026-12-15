@@ -192,10 +192,14 @@ export function createPanels(_dom, hooks) {
     if (!match || !pending) return null;
     const counts = { WOOD: 0, STONE: 0, IRON: 0 };
     if (pending.type === 'receive-gen') {
-      const st = getGenReceiveState(match, pending.blockId);
+      const st = getGenReceiveState(match, pending.blockId, pending.skillId);
       if (!st) return null;
-      if (st.itemId && counts[st.itemId] != null) counts[st.itemId] = st.stock || 0;
-      else if (st.itemId) counts[st.itemId] = st.stock || 0;
+      // Fold every Gen-list row into the item counts the panel displays.
+      const rows = Array.isArray(st.rows) && st.rows.length ? st.rows : [st];
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i];
+        if (row && row.itemId) counts[row.itemId] = (counts[row.itemId] || 0) + (row.stock || 0);
+      }
       return {
         label: st.label,
         hp: st.hp,
@@ -225,7 +229,7 @@ export function createPanels(_dom, hooks) {
   function openReceive(pending) {
     if (!pending || !uiReady()) return;
     openKind = pending.type;
-    receiveCtx = { type: pending.type, blockId: pending.blockId };
+    receiveCtx = { type: pending.type, blockId: pending.blockId, skillId: pending.skillId };
     hooks.playerUi.setCraftOpen(false);
     const match = hooks.getMatch();
     const info = buildSvgGenInfo(match, pending);

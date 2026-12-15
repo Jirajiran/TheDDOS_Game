@@ -135,7 +135,7 @@ export function createPlayLoop(hub) {
       if (!match.world) return false;
 
       const baseZoom = hub.getMatchZoom(match);
-      const nightMul = getNightCameraZoomMul(match.nightBlend || 0);
+      const nightMul = getNightCameraZoomMul(match.nightBlend || 0, match.dayConfig);
       state.camera.zoom = baseZoom * nightMul;
       if (!Number.isFinite(state.camera.zoom) || state.camera.zoom <= 0) {
         state.camera.zoom = 1;

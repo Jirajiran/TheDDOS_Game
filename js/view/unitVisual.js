@@ -197,7 +197,7 @@ function readPrimarySizeViewTranslate(root) {
     const id = String(nodes[i].getAttribute('id') || '').replace(/(_FL)+$/g, '');
     if (!/^SizeView/i.test(id)) continue;
     const off = readTransformTranslate(nodes[i].getAttribute('transform'));
-    if (/^SizeView(_\d+)?$/i.test(id)) return off;
+    if (/^SizeView([_-]\d+)?$/i.test(id)) return off;
     if (!fallback) fallback = off;
   }
   return fallback;

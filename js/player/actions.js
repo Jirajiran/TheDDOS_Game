@@ -76,9 +76,9 @@ export function makeHarvestAction(unitId, worldX, worldY) {
   return { type: ActionType.HARVEST, unitId, worldX, worldY };
 }
 
-/** TAKE_GEN — blockId of Gen; amount optional (default all). */
-export function makeTakeGenAction(unitId, blockId, amount = Infinity) {
-  return { type: ActionType.TAKE_GEN, unitId, blockId, amount };
+/** TAKE_GEN — blockId of Gen; amount optional (default all), itemId picks the Gen row. */
+export function makeTakeGenAction(unitId, blockId, amount = Infinity, itemId) {
+  return { type: ActionType.TAKE_GEN, unitId, blockId, amount, itemId: itemId || null };
 }
 
 /** TAKE_BASE — itemId in base.storage bags; amount optional (default all). */

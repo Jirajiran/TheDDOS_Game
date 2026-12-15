@@ -15,6 +15,8 @@ import {
 } from '../config.js';
 import { GAME_PACK } from '../defs/gamePack.js';
 import {
+  getDayConfig,
+  WEAPON_UPGRADES,
   clearPlayItemOverlay,
   installPlayItemOverlay,
   installPlayUnitOverlay,
@@ -716,6 +718,14 @@ function migrateLegacyGenFactoryToSkills(doc) {
           defaultEnabled: true,
           effect: {
             type: 'GENERATE_RESOURCE',
+            rows: [
+              {
+                itemId: first.itemId || '',
+                amount: first.amount != null ? first.amount : 1,
+                intervalSec: first.intervalSec != null ? first.intervalSec : 30,
+              },
+            ],
+            // Legacy mirrors of row 0 for older readers.
             itemId: first.itemId || '',
             amount: first.amount != null ? first.amount : 1,
             intervalSec: first.intervalSec != null ? first.intervalSec : 30,
@@ -746,6 +756,29 @@ function migrateLegacyGenFactoryToSkills(doc) {
         };
       }
       if (rec.skills.indexOf(sid) < 0) rec.skills.push(sid);
+      // Upgrade machine skill: converts the pack's known inputs at as-is speed
+      // (speedPct 0); the input→output pulse itself lives in rules.upgrades /
+      // pack weapon_upgrades — this skill only says what THIS machine can do.
+      const upgSid = 'UPGD_' + (rec.id || keys[i]);
+      if (!doc.skills[upgSid]) {
+        const packRows = Object.keys(WEAPON_UPGRADES || {}).map((inputId) => ({
+          itemId: inputId,
+          outputId: WEAPON_UPGRADES[inputId].resultWeaponId || '',
+          timeSec: Number(WEAPON_UPGRADES[inputId].upgradeTimeSec) || 15,
+          speedPct: 0,
+        }));
+        doc.skills[upgSid] = {
+          id: upgSid,
+          label: (rec.label || rec.id || 'Factory') + ' Upgrade',
+          effectType: 'Upgrade',
+          activationMode: 'Passive',
+          defaultEnabled: true,
+          effect: { type: 'UPGRADE_ITEM', rows: packRows },
+          cooldownSec: 0,
+          power: 0,
+        };
+      }
+      if (rec.skills.indexOf(upgSid) < 0) rec.skills.push(upgSid);
     }
   }
 }
@@ -779,6 +812,24 @@ export function applyEditorMapDoc(match, doc) {
   match.editorTacticalWaypoints = ready.tacticalWaypoints || [];
   if (ready.rules && typeof ready.rules === 'object') {
     match.mapRules = Object.assign({}, match.mapRules || {}, ready.rules);
+  }
+
+  // Per-map Day/Night time (Editor Rules → doc.rules.day): merge the four
+  // core time fields over pack day.json; unset fields keep pack values.
+  {
+    const dayOver =
+      ready.rules && ready.rules.day && typeof ready.rules.day === 'object'
+        ? ready.rules.day
+        : null;
+    let packDay = null;
+    try {
+      packDay = getDayConfig();
+    } catch (e) {
+      packDay = null;
+    }
+    if (packDay || dayOver) {
+      match.dayConfig = Object.assign({}, packDay || {}, dayOver || {});
+    }
   }
 
   // Host loadout Helmet/Vest/Shield live on doc.items — pack registry alone misses them.

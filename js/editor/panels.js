@@ -58,9 +58,12 @@ import {
   teamSelectOptions,
 } from '../defs/teams.js';
 import { GAME_PACK } from '../defs/gamePack.js';
+import { getDayConfig } from '../defs/registry.js';
+import { syncRulesUpgrades } from './defaultMapFactory.js';
 import {
   artIdsForCategory,
-  BULLET_ART_IDS,
+  listBulletArtIds,
+  listDiscoveredGroups,
   listIconArtIds,
   listWeaponShotFrameArtIds,
   listWeaponTurretArtIds,
@@ -1788,6 +1791,20 @@ function renderRail(api, doc, tab) {
         renderPanel(api.panelRoot(), api);
       })
     );
+    rail.appendChild(
+      railButton('Upgrades', key === 'upgrades', () => {
+        if (api.getRulesKey() === 'upgrades') return;
+        api.selectRulesKey('upgrades');
+        renderPanel(api.panelRoot(), api);
+      })
+    );
+    rail.appendChild(
+      railButton('DayNight', key === 'dayNight', () => {
+        if (api.getRulesKey() === 'dayNight') return;
+        api.selectRulesKey('dayNight');
+        renderPanel(api.panelRoot(), api);
+      })
+    );
     return rail;
   }
   if (tab === 'weapon') {
@@ -3140,6 +3157,19 @@ function renderCraft(body, api, doc, record, opts) {
     renderPanel(api.panelRoot(), api);
   });
   body.appendChild(field('Craft', toggle));
+  // Upgrade tick: this record gets a row (Name + Time) in the Rules
+  // upgrades table — the game's upgrade pulse. Output starts from the
+  // pack recipe when one exists.
+  const upgToggle = document.createElement('input');
+  upgToggle.type = 'checkbox';
+  upgToggle.checked = record.editorUpgrade === true;
+  upgToggle.addEventListener('change', () => {
+    record.editorUpgrade = upgToggle.checked;
+    record.editorUpgradeAt = upgToggle.checked ? Date.now() : 0;
+    api.touch();
+    renderPanel(api.panelRoot(), api);
+  });
+  body.appendChild(field('Upgrade', upgToggle));
   // Unchecked = hide craft rows entirely (data stays on record.editorCraft).
   if (!craft.on) return;
 
@@ -3251,10 +3281,14 @@ function choiceIds(doc, key, current, record, selectedKey) {
   } else if (key === 'iconId') {
     ids = listIconArtIds();
   } else if (key === 'bulletArtId') {
-    ids = BULLET_ART_IDS.slice();
+    ids = listBulletArtIds();
   } else if (key === 'shotFrameArtId') {
-    const art = record && (record.artId || record.model);
-    if (/^Weapon_Turrent_[123]$/i.test(String(art || ''))) {
+    const art = String((record && (record.artId || record.model)) || '');
+    const frameId = art ? art + '_Frame_shot' : '';
+    const discovered = listDiscoveredGroups('Weapon_Catalog.svg');
+    if (frameId && discovered.indexOf(frameId) >= 0) {
+      ids = [frameId];
+    } else if (/^Weapon_Turrent_[123]$/i.test(art)) {
       ids = listWeaponShotFrameArtIds(art);
     } else {
       ids = [];
@@ -4335,6 +4369,16 @@ function renderPlayerRules(body, api, doc) {
   teamHead.appendChild(addTeam);
   body.appendChild(teamHead);
 
+  // Teams table header: Team | Name | Color | Controller | (ลบ)
+  const teamTableHead = document.createElement('div');
+  teamTableHead.className = 'editor-line is-head is-compact-head is-full-row';
+  teamTableHead.appendChild(columnMark('Team', 'is-short'));
+  teamTableHead.appendChild(columnMark('Name', 'is-grow'));
+  teamTableHead.appendChild(columnMark('Color', 'is-short'));
+  teamTableHead.appendChild(columnMark('Controller', 'is-short'));
+  teamTableHead.appendChild(columnMark('', 'is-danger-slot'));
+  body.appendChild(teamTableHead);
+
   for (let i = 0; i < teams.length; i++) {
     const team = teams[i];
     if (!team.name) team.name = 'Team ' + team.id;
@@ -4344,9 +4388,9 @@ function renderPlayerRules(body, api, doc) {
     if (!Array.isArray(team.hostileTo)) team.hostileTo = [];
 
     const row = document.createElement('div');
-    row.className = 'editor-team-row is-full-row';
+    row.className = 'editor-line is-compact-row is-full-row editor-team-row';
     const idLab = document.createElement('span');
-    idLab.className = 'editor-team-id';
+    idLab.className = 'is-short editor-team-id';
     idLab.textContent = 'Team ' + team.id;
     row.appendChild(idLab);
 
@@ -4354,25 +4398,28 @@ function renderPlayerRules(body, api, doc) {
     nameInput.type = 'text';
     nameInput.value = team.name;
     nameInput.className = 'editor-team-name-input';
+    nameInput.setAttribute('aria-label', 'Team ' + team.id + ' name');
     nameInput.addEventListener('change', () => {
       team.name = nameInput.value.trim() || 'Team ' + team.id;
       api.touch();
     });
-    row.appendChild(nameInput);
+    row.appendChild(field('', nameInput, 'is-grow'));
 
     const colorInput = document.createElement('input');
     colorInput.type = 'color';
     colorInput.className = 'editor-team-color';
     colorInput.value = /^#/.test(team.color) ? team.color : '#c8c0b0';
     colorInput.title = 'Team color';
+    colorInput.setAttribute('aria-label', 'Team ' + team.id + ' color');
     colorInput.addEventListener('change', () => {
       team.color = colorInput.value;
       api.touch();
     });
-    row.appendChild(colorInput);
+    row.appendChild(field('', colorInput, 'is-short'));
 
     const ctrl = document.createElement('select');
     ctrl.className = 'editor-team-controller';
+    ctrl.setAttribute('aria-label', 'Team ' + team.id + ' controller');
     ['Player', 'Bot', 'Neutral'].forEach((c) => {
       const opt = document.createElement('option');
       opt.value = c;
@@ -4384,7 +4431,7 @@ function renderPlayerRules(body, api, doc) {
       team.controller = ctrl.value || 'Bot';
       api.touch();
     });
-    row.appendChild(ctrl);
+    row.appendChild(field('', ctrl, 'is-short'));
 
     const removeTeam = document.createElement('button');
     removeTeam.type = 'button';
@@ -4429,8 +4476,37 @@ function renderPlayerRules(body, api, doc) {
   forceHead.appendChild(addForce);
   body.appendChild(forceHead);
 
-  const forceCards = document.createElement('div');
-  forceCards.className = 'editor-force-cards is-full-row';
+  // Forces matrix: rows = forces, columns = teams. A ticked cell means the
+  // team belongs to that force — a team lives in at most one force, so
+  // ticking it here moves it out of any other force (same rule the old
+  // chip+assign card enforced).
+  const forceTable = document.createElement('table');
+  forceTable.className = 'editor-matrix editor-force-matrix is-full-row';
+  const forceHeadRow = document.createElement('tr');
+  const forceCorner = document.createElement('th');
+  forceCorner.textContent = 'Force \\ Team';
+  forceHeadRow.appendChild(forceCorner);
+  for (let ti = 0; ti < teams.length; ti++) {
+    const t = teams[ti];
+    const th = document.createElement('th');
+    th.textContent = 'Team ' + t.id + (t.name ? ' · ' + t.name : '');
+    th.title = 'Team ' + t.id;
+    forceHeadRow.appendChild(th);
+  }
+  const alliedHead = document.createElement('th');
+  alliedHead.textContent = 'Allied';
+  forceHeadRow.appendChild(alliedHead);
+  forceHeadRow.appendChild(document.createElement('th'));
+  forceTable.appendChild(forceHeadRow);
+
+  if (!forces.length) {
+    const emptyRow = document.createElement('tr');
+    const emptyCell = document.createElement('td');
+    emptyCell.colSpan = teams.length + 3;
+    emptyCell.textContent = 'No forces yet — use + Add Force.';
+    emptyRow.appendChild(emptyCell);
+    forceTable.appendChild(emptyRow);
+  }
 
   for (let fi = 0; fi < forces.length; fi++) {
     const force = forces[fi];
@@ -4438,114 +4514,82 @@ function renderPlayerRules(body, api, doc) {
     if (force.allied == null) force.allied = true;
     if (force.sharedVision == null) force.sharedVision = false;
     if (!force.name) force.name = 'Force ' + force.id;
+    // Shared Vision / Fog of War is not implemented in runtime yet — keep the
+    // stored value false and render no dead UI for it (same as the old card).
+    force.sharedVision = false;
 
-    const card = document.createElement('div');
-    card.className = 'editor-force-card';
+    const tr = document.createElement('tr');
 
-    const cardHead = document.createElement('div');
-    cardHead.className = 'editor-force-card-head';
+    const nameCell = document.createElement('td');
     const nameInput = document.createElement('input');
     nameInput.type = 'text';
     nameInput.value = force.name;
+    nameInput.setAttribute('aria-label', force.name + ' name');
     nameInput.addEventListener('change', () => {
       force.name = nameInput.value.trim() || 'Force ' + force.id;
       api.touch();
     });
-    cardHead.appendChild(nameInput);
-    const removeForce = document.createElement('button');
-    removeForce.type = 'button';
-    removeForce.className = 'editor-btn-danger';
-    removeForce.textContent = '×';
-    removeForce.addEventListener('click', () => {
-      forces.splice(fi, 1);
-      refresh();
-    });
-    cardHead.appendChild(removeForce);
-    card.appendChild(cardHead);
+    nameCell.appendChild(nameInput);
+    tr.appendChild(nameCell);
 
-    const alliedLab = document.createElement('label');
-    alliedLab.className = 'is-check';
+    for (let ti = 0; ti < teams.length; ti++) {
+      const team = teams[ti];
+      const tid = team.id;
+      const td = document.createElement('td');
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = force.teamIds.indexOf(tid) >= 0;
+      cb.setAttribute(
+        'aria-label',
+        force.name + ' includes Team ' + tid + (team.name ? ' ' + team.name : '')
+      );
+      cb.title = 'Team ' + tid + (team.name ? ' · ' + team.name : '');
+      cb.addEventListener('change', () => {
+        if (cb.checked) {
+          for (let f = 0; f < forces.length; f++) {
+            if (!forces[f] || !Array.isArray(forces[f].teamIds)) continue;
+            forces[f].teamIds = forces[f].teamIds.filter((x) => x !== tid);
+          }
+          if (force.teamIds.indexOf(tid) < 0) force.teamIds.push(tid);
+        } else {
+          force.teamIds = force.teamIds.filter((x) => x !== tid);
+        }
+        refresh();
+      });
+      td.appendChild(cb);
+      tr.appendChild(td);
+    }
+
+    const alliedCell = document.createElement('td');
     const alliedCb = document.createElement('input');
     alliedCb.type = 'checkbox';
     alliedCb.checked = force.allied !== false;
+    alliedCb.setAttribute('aria-label', force.name + ' allied');
+    alliedCb.title = 'Allied force — teams inside are friendly to each other';
     alliedCb.addEventListener('change', () => {
       force.allied = alliedCb.checked;
       refresh();
     });
-    alliedLab.appendChild(alliedCb);
-    alliedLab.appendChild(document.createTextNode(' Allied'));
-    card.appendChild(alliedLab);
-    // Shared Vision / Fog of War is not implemented in runtime yet — do not render dead UI.
-    force.sharedVision = false;
+    alliedCell.appendChild(alliedCb);
+    tr.appendChild(alliedCell);
 
-    const chips = document.createElement('div');
-    chips.className = 'editor-force-team-chips';
-    for (let ti = 0; ti < force.teamIds.length; ti++) {
-      const tid = force.teamIds[ti];
-      const trow = teams.find((t) => t && t.id === tid);
-      const chip = document.createElement('span');
-      chip.className = 'editor-force-chip';
-      chip.textContent = trow
-        ? 'Team ' + tid + (trow.name ? ' · ' + trow.name : '')
-        : 'Team ' + tid;
-      const x = document.createElement('button');
-      x.type = 'button';
-      x.className = 'editor-btn-danger';
-      x.textContent = '×';
-      x.addEventListener('click', () => {
-        force.teamIds = force.teamIds.filter((id) => id !== tid);
-        refresh();
-      });
-      chip.appendChild(x);
-      chips.appendChild(chip);
-    }
-    card.appendChild(chips);
-
-    const assignLine = document.createElement('div');
-    assignLine.className = 'editor-line is-compact-row';
-    const sel = document.createElement('select');
-    const blank = document.createElement('option');
-    blank.value = '';
-    blank.textContent = 'Assign Team';
-    sel.appendChild(blank);
-    const assigned = Object.create(null);
-    for (let f = 0; f < forces.length; f++) {
-      const ids = (forces[f] && forces[f].teamIds) || [];
-      for (let k = 0; k < ids.length; k++) assigned[ids[k]] = true;
-    }
-    for (let j = 0; j < teams.length; j++) {
-      const t = teams[j];
-      if (!t || assigned[t.id]) continue;
-      const opt = document.createElement('option');
-      opt.value = String(t.id);
-      opt.textContent = 'Team ' + t.id + (t.name ? ' · ' + t.name : '');
-      sel.appendChild(opt);
-    }
-    const addBtn = document.createElement('button');
-    addBtn.type = 'button';
-    addBtn.className = 'editor-list-add';
-    addBtn.textContent = '+';
-    const assign = () => {
-      const id = sel.value | 0;
-      if (!id) return;
-      // Remove from other forces first.
-      for (let f = 0; f < forces.length; f++) {
-        if (!forces[f] || !Array.isArray(forces[f].teamIds)) continue;
-        forces[f].teamIds = forces[f].teamIds.filter((x) => x !== id);
-      }
-      if (force.teamIds.indexOf(id) < 0) force.teamIds.push(id);
+    const removeCell = document.createElement('td');
+    const removeForce = document.createElement('button');
+    removeForce.type = 'button';
+    removeForce.className = 'editor-btn-danger';
+    removeForce.textContent = '×';
+    removeForce.title = 'Remove force';
+    removeForce.setAttribute('aria-label', 'Remove ' + force.name);
+    removeForce.addEventListener('click', () => {
+      forces.splice(fi, 1);
       refresh();
-    };
-    addBtn.addEventListener('click', assign);
-    sel.addEventListener('change', () => {
-      if (sel.value) assign();
     });
-    assignLine.appendChild(sel);
-    assignLine.appendChild(addBtn);
-    card.appendChild(assignLine);
-    forceCards.appendChild(card);
+    removeCell.appendChild(removeForce);
+    tr.appendChild(removeCell);
+
+    forceTable.appendChild(tr);
   }
-  body.appendChild(forceCards);
+  body.appendChild(forceTable);
 
   appendDivider(body);
   const natureNote = document.createElement('p');
@@ -4553,6 +4597,77 @@ function renderPlayerRules(body, api, doc) {
   natureNote.textContent =
     'Nature / Team 0 = built-in Neutral map resources (outside removable Team 1..N). Allies/enemies compile into doc.teams for gameplay.';
   body.appendChild(natureNote);
+}
+
+/**
+ * Day / Night (Rules trail): per-map clock fields preset to pack
+ * defaults (day.json), editable. Stored in doc.rules.day.
+ */
+function renderDayNight(body, api, doc) {
+  let packDay = null;
+  try {
+    packDay = getDayConfig();
+  } catch (e) {
+    packDay = null;
+  }
+  const dayHead = document.createElement('div');
+  dayHead.className = 'editor-team-head is-full-row';
+  const dayTitle = document.createElement('p');
+  dayTitle.className = 'editor-note';
+  dayTitle.textContent = 'Day / Night';
+  dayHead.appendChild(dayTitle);
+  body.appendChild(dayHead);
+
+  const dayGrid = document.createElement('div');
+  dayGrid.className = 'editor-prop-grid';
+  const dayFields = [
+    ['dayLengthSec', 'Day length (sec)', 1440, 1, null],
+    ['startHour', 'Start hour (0-24)', 6, 0, 24],
+    ['dawnHour', 'Dawn hour (0-24)', 6, 0, 24],
+    ['duskHour', 'Dusk hour (0-24)', 18, 0, 24],
+  ];
+  for (const [key, label, fallback, min, max] of dayFields) {
+    const stored =
+      doc.rules && doc.rules.day && typeof doc.rules.day === 'object'
+        ? doc.rules.day[key]
+        : undefined;
+    const packVal =
+      packDay && typeof packDay[key] === 'number' ? packDay[key] : fallback;
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.className = 'editor-number-input';
+    input.step = 'any';
+    if (min != null) input.min = String(min);
+    if (max != null) input.max = String(max);
+    input.setAttribute('aria-label', label + ' (per-map override)');
+    // Preset to the stored per-map value, or the pack default — always
+    // editable, never blank-by-default.
+    input.value =
+      typeof stored === 'number' && Number.isFinite(stored)
+        ? String(stored)
+        : String(packVal);
+    input.addEventListener('change', () => {
+      const raw = input.value.trim();
+      const val = raw === '' ? NaN : Number(raw);
+      if (!doc.rules || typeof doc.rules !== 'object') doc.rules = {};
+      if (!doc.rules.day || typeof doc.rules.day !== 'object') doc.rules.day = {};
+      if (Number.isFinite(val)) {
+        doc.rules.day[key] = val;
+      } else {
+        // Cleared/invalid -> fall back to the pack default and show it.
+        doc.rules.day[key] = packVal;
+        input.value = String(packVal);
+      }
+      api.touch();
+    });
+    dayGrid.appendChild(field(label, input, 'is-short'));
+  }
+  body.appendChild(dayGrid);
+  const dayNote = document.createElement('p');
+  dayNote.className = 'editor-note';
+  dayNote.textContent =
+    'Per-map clock — preset to pack defaults (day.json), edit freely. Grimmick light strengthens at night.';
+  body.appendChild(dayNote);
 }
 
 function renderRules(body, api, doc) {
@@ -4564,8 +4679,166 @@ function renderRules(body, api, doc) {
     renderArmorTypeTable(body, api, doc);
     return;
   }
+  if (api.getRulesKey() === 'upgrades') {
+    renderUpgradesTable(body, api, doc);
+    return;
+  }
+  if (api.getRulesKey() === 'dayNight') {
+    renderDayNight(body, api, doc);
+    return;
+  }
   const rules = doc.rules || (doc.rules = {});
   matchNumbers(body, api, rules);
+}
+
+/**
+ * Upgrade pulse table (Rules): Name (locked) + Time (editable) only.
+ * Rows derive from records ticked `editorUpgrade`, newest tick first;
+ * What an item becomes is per-machine (cloned into UPGRADE skill rows),
+ * never shown here.
+ */
+function renderUpgradesTable(body, api, doc) {
+  const rules = doc.rules || (doc.rules = {});
+  syncRulesUpgrades(
+    doc,
+    GAME_PACK && GAME_PACK.weaponUpgrades ? GAME_PACK.weaponUpgrades.upgrades : null
+  );
+  const rows = Array.isArray(rules.upgrades) ? rules.upgrades : [];
+  appendSectionTitle(body, 'Upgrades (' + rows.length + ')');
+  const note = document.createElement('p');
+  note.className = 'editor-note';
+  note.textContent =
+    'Rows come from records ticked Upgrade (Weapons / Items), newest first. Only Time is editable here — a machine still needs its own UPGRADE skill row to convert an item.';
+  body.appendChild(note);
+  const openBtn = document.createElement('button');
+  openBtn.type = 'button';
+  openBtn.textContent = 'Open Matrix Table';
+  openBtn.addEventListener('click', () => {
+    openUpgradesMatrixModal(api, doc);
+  });
+  body.appendChild(openBtn);
+  if (!rows.length) return;
+  const head = document.createElement('div');
+  head.className = 'editor-line is-head is-compact-head';
+  head.appendChild(columnMark('Name', 'is-grow'));
+  head.appendChild(columnMark('Time (sec)', 'is-short'));
+  body.appendChild(head);
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const line = document.createElement('div');
+    line.className = 'editor-line is-compact-row';
+    const nameInput = document.createElement('input');
+    nameInput.type = 'text';
+    nameInput.value = row.itemId || '';
+    nameInput.disabled = true;
+    line.appendChild(field('', nameInput, 'is-grow'));
+    const timeInput = numberOf(row.timeSec != null ? row.timeSec : 15, 0, (value) => {
+      const t = Number(value);
+      row.timeSec = isFinite(t) && t > 0 ? t : 15;
+      api.touch();
+    });
+    timeInput.setAttribute('aria-label', 'Upgrade time ' + (row.itemId || ''));
+    line.appendChild(field('', timeInput, 'is-short'));
+    body.appendChild(line);
+  }
+}
+
+/**
+ * Same modal shell as the Damage/Armor matrix (#editor-matrix-modal):
+ * the upgrade pulse as a real table — Name (row head, locked) · Time
+ * (editable). What an item becomes is NOT shown here: each machine's
+ * UPGRADE skill clones its own output/time per row and may differ.
+ * Newest tick first, like the inline list.
+ */
+function openUpgradesMatrixModal(api, doc) {
+  const modal = document.getElementById('editor-matrix-modal');
+  const body = document.getElementById('editor-matrix-body');
+  if (!modal || !body) return;
+  const rules = doc.rules || (doc.rules = {});
+  syncRulesUpgrades(
+    doc,
+    GAME_PACK && GAME_PACK.weaponUpgrades ? GAME_PACK.weaponUpgrades.upgrades : null
+  );
+  const rows = Array.isArray(rules.upgrades) ? rules.upgrades : [];
+
+  const title = modal.querySelector('h2');
+  if (title) title.textContent = 'Upgrade Time Matrix';
+  body.replaceChildren();
+
+  const note = document.createElement('p');
+  note.className = 'editor-note';
+  note.style.fontSize = '13px';
+  note.textContent =
+    'Rows: items ticked Upgrade (newest first). Name is locked — only Time is editable. What each item becomes is set per machine in its UPGRADE skill rows.';
+  body.appendChild(note);
+
+  const scrollWrap = document.createElement('div');
+  scrollWrap.className = 'editor-matrix-scroll';
+
+  const table = document.createElement('table');
+  table.className = 'editor-matrix';
+
+  const thead = document.createElement('thead');
+  const head = document.createElement('tr');
+  const headers = ['Item \\ Time', 'Time (sec)'];
+  for (let h = 0; h < headers.length; h++) {
+    const th = document.createElement('th');
+    th.textContent = headers[h];
+    head.appendChild(th);
+  }
+  thead.appendChild(head);
+  table.appendChild(thead);
+
+  const tbody = document.createElement('tbody');
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    const tr = document.createElement('tr');
+
+    const th = document.createElement('th');
+    th.textContent = row.itemId || '';
+    tr.appendChild(th);
+
+    const td = document.createElement('td');
+    const input = document.createElement('input');
+    input.type = 'number';
+    input.step = 'any';
+    input.value = row.timeSec != null ? String(row.timeSec) : '15';
+    input.setAttribute('aria-label', 'Upgrade time ' + (row.itemId || ''));
+    input.addEventListener('change', () => {
+      const t = Number(input.value);
+      row.timeSec = isFinite(t) && t > 0 ? t : 15;
+      input.value = String(row.timeSec);
+      api.touch();
+    });
+    td.appendChild(input);
+    tr.appendChild(td);
+
+    tbody.appendChild(tr);
+  }
+  table.appendChild(tbody);
+  scrollWrap.appendChild(table);
+  body.appendChild(scrollWrap);
+
+  if (!rows.length) {
+    const empty = document.createElement('p');
+    empty.className = 'editor-note';
+    empty.textContent = 'No items ticked Upgrade yet.';
+    body.appendChild(empty);
+  }
+
+  modal.hidden = false;
+
+  const closeBtn = document.getElementById('editor-matrix-close');
+  const doneBtn = document.getElementById('editor-matrix-done');
+  const closeModal = () => {
+    modal.hidden = true;
+    renderPanel(api.panelRoot(), api);
+  };
+  if (closeBtn) closeBtn.onclick = closeModal;
+  if (doneBtn) doneBtn.onclick = closeModal;
+  modal.onclick = (e) => {
+    if (e.target === modal) closeModal();
+  };
 }
 
 function normalizeTypeId(raw) {

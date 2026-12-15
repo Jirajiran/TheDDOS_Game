@@ -99,7 +99,11 @@ export function drawArtPoolEntry(ctx, entry, x, y, destW, destH, opts) {
   const cell = entry.cellSize || ART_POOL_PIXEL;
   const footW = Math.max(1, entry.footW != null ? entry.footW | 0 : 1);
   const footH = Math.max(1, entry.footH != null ? entry.footH | 0 : 1);
-  const cellWorld = Math.min(destW / footW, destH / footH);
+  // Uniform scale from authored cells (footW/footH = SizeView cells, clamped
+  // whole cells at bake): width axis decides, height follows — never squeezed
+  // per-axis to fill the dest rect.
+  const cellWorld =
+    destW > 0 ? destW / footW : destH > 0 ? destH / footH : cell;
   const scale = cellWorld / cell;
   const drawW = fw * scale;
   const drawH = fh * scale;
@@ -120,13 +124,50 @@ export function drawArtPoolEntry(ctx, entry, x, y, destW, destH, opts) {
   return true;
 }
 
+/**
+ * Draw a gimmick sidecar entry (light / barrel) exactly over its main entry.
+ * kind 'light' → Hard Light blend; kind 'barrel' → world offset (recoilPx is
+ * pre-rotated by the caller into world dx/dy via opts.dx/dy). Missing part or
+ * missing image is fine — draws nothing.
+ */
+export function drawArtPoolGimmick(ctx, entry, x, y, destW, destH, opts) {
+  if (!ctx || !entry || !entry.image || !entry.image.width) return false;
+  const o = opts || {};
+  ctx.save();
+  if (o.kind === 'light') ctx.globalCompositeOperation = 'hard-light';
+  // Light intensity (time-of-day): scales the whole hard-light composite.
+  if (typeof o.alpha === 'number' && o.alpha >= 0 && o.alpha < 1) {
+    ctx.globalAlpha = o.alpha;
+  }
+  const dx = typeof o.dx === 'number' ? o.dx : 0;
+  const dy = typeof o.dy === 'number' ? o.dy : 0;
+  drawArtPoolEntry(ctx, entry, x + dx, y + dy, destW, destH, { rotation: o.rotation || 0 });
+  ctx.restore();
+  return true;
+}
+
 /** Hard alpha + bucketed RGB → lineless low-bit look. */
-export function pixelizeImageData(imageData) {
+/**
+ * @param {ImageData} imageData
+ * @param {object} [opts] keepAlpha (light sidecars): skip the binary alpha
+ *   cut/force-255 so authored gradient falloff survives the bake (RGB still
+ *   buckets to the shared palette). Normal art keeps hard alpha.
+ */
+export function pixelizeImageData(imageData, opts) {
   const data = imageData.data;
   const step = ART_POOL_PALETTE_STEP;
+  const keepAlpha = !!(opts && opts.keepAlpha);
   for (let i = 0; i < data.length; i += 4) {
     const a = data[i + 3];
-    if (a < ART_POOL_ALPHA_CUT) {
+    // keepAlpha (light): authored falloff must survive whole — no binary cut
+    // (a cut here would just move the hard edge to the 55% contour).
+    if (keepAlpha && a === 0) {
+      data[i] = 0;
+      data[i + 1] = 0;
+      data[i + 2] = 0;
+      continue;
+    }
+    if (!keepAlpha && a < ART_POOL_ALPHA_CUT) {
       data[i] = 0;
       data[i + 1] = 0;
       data[i + 2] = 0;
@@ -136,13 +177,13 @@ export function pixelizeImageData(imageData) {
     data[i] = Math.min(255, Math.round(data[i] / step) * step);
     data[i + 1] = Math.min(255, Math.round(data[i + 1] / step) * step);
     data[i + 2] = Math.min(255, Math.round(data[i + 2] / step) * step);
-    data[i + 3] = 255;
+    if (!keepAlpha) data[i + 3] = 255;
   }
   return imageData;
 }
 
 /** Nearest downsample then pixelize. */
-export function downsampleToPixelArt(srcCanvas, destW, destH) {
+export function downsampleToPixelArt(srcCanvas, destW, destH, opts) {
   const out = document.createElement('canvas');
   out.width = destW;
   out.height = destH;
@@ -150,7 +191,7 @@ export function downsampleToPixelArt(srcCanvas, destW, destH) {
   octx.imageSmoothingEnabled = false;
   octx.drawImage(srcCanvas, 0, 0, srcCanvas.width, srcCanvas.height, 0, 0, destW, destH);
   const img = octx.getImageData(0, 0, destW, destH);
-  pixelizeImageData(img);
+  pixelizeImageData(img, opts);
   octx.putImageData(img, 0, 0);
   return out;
 }
@@ -308,7 +349,7 @@ function loadImageFromUrl(url, decoding) {
  * Used by gameplay layers that keep LOCAL_VB / ARM_VB mapping.
  * @returns {Promise<ArtPoolEntry|null>}
  */
-export async function rasterMarkupToEntry(markup, destW, destH) {
+export async function rasterMarkupToEntry(markup, destW, destH, opts) {
   if (!markup) return null;
   const { width: w, height: h } = boundedPixelSize(destW, destH);
   let url = '';
@@ -327,7 +368,7 @@ export async function rasterMarkupToEntry(markup, destW, destH) {
     hctx.imageSmoothingEnabled = false;
     hctx.clearRect(0, 0, hiW, hiH);
     hctx.drawImage(img, 0, 0, hiW, hiH);
-    const canvas = downsampleToPixelArt(hi, w, h);
+    const canvas = downsampleToPixelArt(hi, w, h, opts);
     const ctx = canvas.getContext('2d', { willReadFrequently: true });
     if (!ctx) throw new Error('Could not create pixel-art canvas');
     const imageData = ctx.getImageData(0, 0, w, h);
@@ -361,12 +402,13 @@ export async function rasterMarkupToEntry(markup, destW, destH) {
  * @param {number} framePx destination square size
  * @returns {Promise<ArtPoolEntry|null>}
  */
-export async function rasterSvgXmlToEntry(xmlSvg, framePx) {
+export async function rasterSvgXmlToEntry(xmlSvg, framePx, opts) {
   const px = Math.max(ART_POOL_PIXEL, framePx | 0);
   return rasterMarkupToEntry(
     '<?xml version="1.0" encoding="UTF-8"?>' + xmlSvg,
     px,
-    px
+    px,
+    opts
   );
 }
 

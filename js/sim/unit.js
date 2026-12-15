@@ -423,11 +423,6 @@ export function spawnCraftedUnit(match, unitId, opts = {}) {
   const dist = Math.max(48, (anchor ? anchor.radius || 16 : 16) + (u.radius || 16) + 8);
   u.x = ax + Math.cos(ang) * dist;
   u.y = ay + Math.sin(ang) * dist;
-  u.homeBlockId = opts.homeBlockId != null ? opts.homeBlockId : null;
-  u.homeX = opts.homeX != null ? opts.homeX : ax;
-  u.homeY = opts.homeY != null ? opts.homeY : ay;
-  u.homeRadius = opts.homeRadius != null ? Math.max(0, Number(opts.homeRadius) || 0) : 0;
-  u._homeBlock = opts.homeBlock || null;
   u.vx = 0;
   u.vy = 0;
   u.facingRad = 0;

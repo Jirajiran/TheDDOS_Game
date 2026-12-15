@@ -490,9 +490,11 @@ export function createApp(dom) {
     const receiveCtx = state.panels.getReceiveCtx && state.panels.getReceiveCtx();
     if (!receiveCtx) return;
     if (receiveCtx.type === 'receive-gen') {
-      const st = getGenReceiveState(match, receiveCtx.blockId);
-      if (!st || st.itemId !== resId) return;
-      state.pendingTake = { kind: 'gen', blockId: receiveCtx.blockId };
+      const st = getGenReceiveState(match, receiveCtx.blockId, receiveCtx.skillId);
+      const rows = st && Array.isArray(st.rows) && st.rows.length ? st.rows : st ? [st] : [];
+      const hasRow = rows.some((r) => r && r.itemId === resId);
+      if (!st || !hasRow) return;
+      state.pendingTake = { kind: 'gen', blockId: receiveCtx.blockId, itemId: resId };
     } else if (receiveCtx.type === 'receive-base') {
       state.pendingTake = { kind: 'base', itemId: resId };
     }

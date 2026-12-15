@@ -6,6 +6,8 @@
 import {
   VEHICLE_ART_FILE,
   VEHICLE_ART_STATES,
+  discoverArtGroups,
+  listVehicleArtBases,
   normalizeVehicleArtBase,
   vehicleStateArtGroupId,
 } from '../assets/closedCatalog.js';
@@ -19,20 +21,44 @@ function vehicleSvgUrl() {
   return VEHICLE_ART_FILE() + '?v=20261126a';
 }
 
-/** Default hull base (Theme SVG: Vehicle_ArmorCar_*). */
-export const DEFAULT_VEHICLE_ART_BASE = 'Vehicle_ArmorCar';
-
-/** @deprecated use vehicleStateArtGroupId(artId, state) — kept as Empty-state map for one default hull */
-export const VEHICLE_STATE_GROUPS = Object.freeze(
-  Object.fromEntries(
-    VEHICLE_ART_STATES.map((st) => [st, vehicleStateArtGroupId(DEFAULT_VEHICLE_ART_BASE, st)])
-  )
-);
+/**
+ * No invented default hull: an unknown/empty artId simply has no art.
+ * Kept as an empty sentinel for legacy imports — never resolved to a real base.
+ */
+export const DEFAULT_VEHICLE_ART_BASE = '';
 
 export const VEHICLE_STATES = VEHICLE_ART_STATES;
 
-/** @type {Map<string, { img: HTMLImageElement, layout: {x:number,y:number,w:number,h:number}, anchors: object }>} */
+/**
+ * @type {Map<string, { img: HTMLImageElement, layout: {x:number,y:number,w:number,h:number}, anchors: object }>}
+ * Keyed `${base}|${state}` — each Vehicle_<Name> template inherits the same
+ * state set; missing states (e.g. MBT_70_Empty) fall back to Driven.
+ */
 const _stateArt = new Map();
+
+function stateArtKey(base, state) {
+  return normalizeVehicleArtBase(base || DEFAULT_VEHICLE_ART_BASE) + '|' + state;
+}
+
+function lookupStateArt(state, artId) {
+  const base = normalizeVehicleArtBase(artId || '');
+  if (!base) return null;
+  const tried = [
+    stateArtKey(base, state),
+    stateArtKey(base, 'Driven'),
+    stateArtKey(base, 'Empty'),
+  ];
+  for (let i = 0; i < tried.length; i++) {
+    const hit = _stateArt.get(tried[i]);
+    if (hit) return hit;
+  }
+  // Any loaded state of the same base (last resort).
+  const prefix = base + '|';
+  for (const [k, v] of _stateArt) {
+    if (k.indexOf(prefix) === 0) return v;
+  }
+  return null;
+}
 /** @type {Promise<void>|null} */
 let _load = null;
 
@@ -184,8 +210,11 @@ function collectAnchors(clone) {
   for (let i = 0; i < bare.length; i++) {
     areas.push(Object.assign({ index: 0 }, localOffset(bare[i])));
   }
+  // Turret pivots: Pivot_turrent_* (blocks/ArmorCar) and Pivot_Weapon_* (tanks).
+  // Any number allowed — order follows document order per family.
   let turrets = findAllByBase(clone, 'Pivot_turrent').map(pivotMarkerLocal);
   if (!turrets.length) turrets = findAllByBase(clone, 'Pivot_Turret').map(pivotMarkerLocal);
+  if (!turrets.length) turrets = findAllByBase(clone, 'Pivot_Weapon').map(pivotMarkerLocal);
   const turret = turrets[0] || null;
   const blockTurret = findFirstByBase(clone, 'Block_Turrent_1') || findFirstByBase(clone, 'Block_Turret_1');
   const collider = findFirstByBase(clone, 'Collider_Vehicle');
@@ -275,6 +304,26 @@ async function rasterState(sourceDoc, defs, groupId) {
     const id = hideList[i].getAttribute('id') || '';
     if (stripFlSuffix(id).indexOf('SizeView') === 0) hideEl(hideList[i]);
   }
+  // Gimmick sidecars — detach before raster; missing parts are fine.
+  const lightWrap = document.createElementNS(SVG_NS, 'g');
+  const barrelWrap = document.createElementNS(SVG_NS, 'g');
+  const sideNodes = Array.prototype.slice.call(painted.querySelectorAll('[id]'));
+  for (let i = 0; i < sideNodes.length; i++) {
+    const el = sideNodes[i];
+    if (!el.parentNode) continue;
+    const base = stripFlSuffix(el.getAttribute('id') || '');
+    if (/^Grimmick_Acton_/i.test(base) || /^Grimmic_Sensor$/i.test(base)) continue;
+    const isOff = /light.*(_off|off)$|(_off|off).*light/i.test(base);
+    if (isOff) {
+      hideEl(el);
+    } else if (/light/i.test(base)) {
+      el.parentNode.removeChild(el);
+      lightWrap.appendChild(el);
+    } else if (/^Grimmick?_(Barrel|PreBullet)/i.test(base)) {
+      el.parentNode.removeChild(el);
+      barrelWrap.appendChild(el);
+    }
+  }
   const markup =
     `<svg xmlns="${SVG_NS}" xmlns:xlink="http://www.w3.org/1999/xlink" ` +
     `width="${framePx.width}" height="${framePx.height}" ` +
@@ -285,7 +334,29 @@ async function rasterState(sourceDoc, defs, groupId) {
   const entry = await rasterMarkupToEntry(markup, framePx.width, framePx.height);
   const img = entry && entry.image;
   if (!img) return null;
-  return { img: img, layout: vb, origin: origin, anchors: anchors };
+  const out = { img: img, layout: vb, origin: origin, anchors: anchors };
+  // Sidecar rasters share the hull viewBox so they composite 1:1.
+  async function rasterSide(wrap, smoothAlpha) {
+    if (!wrap.childNodes.length) return null;
+    const m =
+      `<svg xmlns="${SVG_NS}" xmlns:xlink="http://www.w3.org/1999/xlink" ` +
+      `width="${framePx.width}" height="${framePx.height}" ` +
+      `viewBox="${vb.x} ${vb.y} ${vb.w} ${vb.h}">` +
+      new XMLSerializer().serializeToString(defs) +
+      new XMLSerializer().serializeToString(wrap) +
+      `</svg>`;
+    // Light keeps authored gradient alpha; barrel keeps hard pixel alpha.
+    const e = await rasterMarkupToEntry(
+      m,
+      framePx.width,
+      framePx.height,
+      smoothAlpha ? { keepAlpha: true } : null
+    );
+    return e && e.image ? { img: e.image, layout: vb, origin: origin } : null;
+  }
+  out.light = await rasterSide(lightWrap, true);
+  out.barrel = await rasterSide(barrelWrap);
+  return out;
 }
 
 export function preloadVehicleArt() {
@@ -307,13 +378,19 @@ export function preloadVehicleArt() {
     if (doc.querySelector('parsererror')) return;
     const defs = doc.querySelector('defs');
     const defsNode = defs ? defs.cloneNode(true) : document.createElementNS(SVG_NS, 'defs');
-    const base = normalizeVehicleArtBase(DEFAULT_VEHICLE_ART_BASE);
+    // SVG-driven: SizeView+Art_1 Vehicle_<Name>_<State> groups (no MockUp).
+    discoverArtGroups(doc, 'Vehicle_Catalog.svg');
+    const bases = listVehicleArtBases();
     const states = VEHICLE_STATES;
-    for (let i = 0; i < states.length; i++) {
-      const state = states[i];
-      const groupId = vehicleStateArtGroupId(base, state);
-      const art = await rasterState(doc, defsNode, groupId);
-      if (art) _stateArt.set(state, art);
+    for (let b = 0; b < bases.length; b++) {
+      const base = normalizeVehicleArtBase(bases[b]);
+      for (let i = 0; i < states.length; i++) {
+        const state = states[i];
+        const groupId = vehicleStateArtGroupId(base, state);
+        const art = await rasterState(doc, defsNode, groupId);
+        // Missing state group (MBT_70_Empty…) is fine — lookup falls back.
+        if (art) _stateArt.set(stateArtKey(base, state), art);
+      }
     }
   })();
   return _load;
@@ -323,13 +400,13 @@ export function isVehicleArtReady() {
   return _stateArt.size > 0;
 }
 
-export function getVehicleStateArt(state) {
-  return _stateArt.get(state) || null;
+export function getVehicleStateArt(state, artId) {
+  return lookupStateArt(state, artId);
 }
 
-/** Anchors for a state (seats, areas, …) or null. */
-export function getVehicleAnchors(state) {
-  const art = _stateArt.get(state);
+/** Anchors for a state (seats, areas, …) or null. artId optional (template base). */
+export function getVehicleAnchors(state, artId) {
+  const art = lookupStateArt(state, artId);
   return art ? art.anchors : null;
 }
 
@@ -365,8 +442,8 @@ export function pickInteractiveArea(areas, facingRad, keyInt) {
  * facingRad = math aim (0=+X); art faces +Y — same offset as units/guns.
  * Optional `color` applies a multiply tint over the hull (skips defaults).
  */
-export function drawVehicleArt(ctx, state, x, y, facingRad, zoom, color) {
-  const art = _stateArt.get(state);
+export function drawVehicleArt(ctx, state, x, y, facingRad, zoom, color, opts) {
+  const art = lookupStateArt(state, opts && (opts.artId || opts.base));
   if (!art || !art.img) return false;
   const img = art.img;
   const layout = art.layout;
@@ -394,6 +471,31 @@ export function drawVehicleArt(ctx, state, x, y, facingRad, zoom, color) {
   const dh = layout.h * scale;
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(img, dx, dy, dw, dh);
+  // Gimmick sidecars (optional): light = Hard Light, barrel = recoil offset.
+  const recoilPx = opts && typeof opts.recoilPx === 'number' && opts.recoilPx > 0 ? opts.recoilPx : 0;
+  const lightAlpha =
+    opts && typeof opts.lightAlpha === 'number' ? opts.lightAlpha : 1;
+  const drawSide = (side, mode, oy) => {
+    if (!side || !side.img || !side.layout) return;
+    if (mode === 'hard-light') {
+      ctx.globalCompositeOperation = 'hard-light';
+      if (lightAlpha >= 0 && lightAlpha < 1) ctx.globalAlpha = lightAlpha;
+    }
+    ctx.drawImage(
+      side.img,
+      (side.layout.x - ox) * scale,
+      (side.layout.y - oy) * scale,
+      side.layout.w * scale,
+      side.layout.h * scale
+    );
+    if (mode === 'hard-light') {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 1;
+    }
+  };
+  drawSide(art.light, 'hard-light', oy);
+  // Art faces +Y locally, so backward (recoil) is +origin offset → -Y shift.
+  drawSide(art.barrel, 'normal', oy + recoilPx);
   const tint = color && String(color).trim();
   const tintKey = tint ? tint.toLowerCase() : '';
   if (

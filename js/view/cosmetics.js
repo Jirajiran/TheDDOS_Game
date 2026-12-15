@@ -7,6 +7,7 @@
 import { GAME_PACK, L3_SIZE, getItemDef, getWeaponDef } from '../config.js';
 import { getActiveSlot, isToolSlot, isWeaponSlot } from '../player/inventory.js';
 import {
+  getWeaponBtnBarrelImage,
   getWeaponBtnImage,
   getWeaponBtnLayout,
   getWeaponCoreImage,
@@ -28,76 +29,82 @@ const UNIT_LOCAL_W = 64;
 export const WEAPON_BTN_ART = Object.freeze({
   M1991: Object.freeze({
     group: 'Weapon_Colt_1911',
-    icon: 'Icon_Colt_1911',
+    icon: 'IconGun_Colt_1911',
     pose: 'standard',
   }),
   SMG: Object.freeze({
     group: 'Weapon_Skorpion_SMG',
-    icon: 'Icon_Skorpion_SMG',
+    icon: 'IconGun_Skorpion_SMG',
     pose: 'standard',
   }),
   AK47: Object.freeze({
     group: 'Weapon_AK_47',
-    icon: 'Icon_AK_47',
+    icon: 'IconGun_AK_47',
     pose: 'standard',
   }),
   SHOTGUN_SHELL: Object.freeze({
     group: 'Weapon_ShotGun_shell',
-    icon: 'Icon_ShotGun_Shell',
+    icon: 'IconGun_ShotGun_Shell',
     pose: 'standard',
   }),
   SHOTGUN_BUCK: Object.freeze({
     group: 'Weapon_ShotGun_Buck',
-    icon: 'Icon_ShotGun_Buck',
+    icon: 'IconGun_ShotGun_Buck',
     pose: 'standard',
   }),
   KAR98: Object.freeze({
     group: 'Weapon_Kar98',
-    icon: 'Icon_Kar98',
+    icon: 'IconGun_Kar98',
     pose: 'standard',
   }),
   MEDIC_GUN: Object.freeze({
     group: 'Weapon_Meso_Gun',
-    icon: 'Icon_Meso_Gun',
+    icon: 'IconGun_Meso_Gun',
     pose: 'standard',
   }),
   LAZER: Object.freeze({
     group: 'Weapon_Pyrotechnic_Projector',
-    icon: 'Icon_Pyrotechnic_Projector',
+    icon: 'IconGun_Pyrotechnic_Projector',
     pose: 'standard',
     core: 'red',
   }),
   LAZER_HEAL: Object.freeze({
     group: 'Weapon_Pyrotechnic_Collagen',
-    icon: 'Icon_Pyrotechnic_Collagen',
+    icon: 'IconGun_Pyrotechnic_Collagen',
     pose: 'standard',
     core: 'green',
   }),
   GRENADE_LAUNCHER: Object.freeze({
     group: 'Weapon_Rpg',
-    icon: 'Icon_Rpg',
+    icon: 'IconGun_Rpg',
     pose: 'heavy',
     rpg: true,
   }),
   WEAPON_50CAL: Object.freeze({
     group: 'Weapon_barret_50_cal',
-    icon: 'Icon_barret_50_cal',
+    icon: 'IconGun_barret_50_cal',
     pose: 'heavy',
   }),
   Weapon_Turrent_1: Object.freeze({
     group: 'Weapon_Turrent_1',
-    shotFrame: 'Weapon_Turrent_1_Frame_shot',
     pose: 'standard',
   }),
   Weapon_Turrent_2: Object.freeze({
     group: 'Weapon_Turrent_2',
-    shotFrame: 'Weapon_Turrent_2_Frame_shot',
     pose: 'standard',
   }),
   Weapon_Turrent_3: Object.freeze({
     group: 'Weapon_Turrent_3',
-    shotFrame: 'Weapon_Turrent_3_Frame_shot',
     pose: 'standard',
+  }),
+  // Tank main guns (Weapon_Catalog.svg) — mounted at vehicle Pivot_Weapon.
+  Weapon_MBT_70: Object.freeze({
+    group: 'Weapon_MBT_70',
+    pose: 'heavy',
+  }),
+  Weapon_T_54B: Object.freeze({
+    group: 'Weapon_T_54B',
+    pose: 'heavy',
   }),
 });
 
@@ -760,6 +767,18 @@ function drawHeldWeapon(ctx, unit, aim, r, rimX, rimY, zoom, lw, weaponId, isPla
       layout.h * scale
     );
     if (btn && btn.core) drawWeaponCores(ctx, weaponId, unit, layout, scale);
+    // Gimmick barrel recoil: extra backward kick on the barrel layer only.
+    const barrelImg = getWeaponBtnBarrelImage(weaponId, imgKey || 'base');
+    if (barrelImg && barrelImg.width > 0) {
+      const extraKick = kick * 0.8;
+      ctx.drawImage(
+        barrelImg,
+        layout.x * scale,
+        layout.y * scale - extraKick,
+        layout.w * scale,
+        layout.h * scale
+      );
+    }
     ctx.restore();
     return;
   }

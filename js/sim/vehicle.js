@@ -234,7 +234,7 @@ export function ensureMatchVehicles(match) {
 /** Pull halfW/halfH from Collider_Vehicle when art anchors are ready. */
 export function syncVehicleColliderExtents(v) {
   if (!v) return v;
-  const anchors = getVehicleAnchors(vehicleVisualState(v));
+  const anchors = getVehicleAnchors(vehicleVisualState(v), v.artId);
   const box = anchors && anchors.colliderBox;
   if (box && box.w > 0 && box.h > 0) {
     v.halfW = box.w * 0.5;
@@ -263,7 +263,7 @@ export function spawnVehicle(match, opts) {
 export function vehicleAnchorWorld(v, local, facingRad) {
   if (!v || !local) return { x: v ? v.x : 0, y: v ? v.y : 0 };
   const state = vehicleVisualState(v);
-  const art = getVehicleStateArt(state);
+  const art = getVehicleStateArt(state, v.artId);
   const origin =
     (art && art.origin) ||
     (art && art.anchors && art.anchors.origin) ||
@@ -294,7 +294,7 @@ export function vehicleAnchorWorld(v, local, facingRad) {
 
 export function vehicleEnterAnchor(v, facingRad, keyInt) {
   const state = vehicleVisualState(v);
-  const anchors = getVehicleAnchors(state);
+  const anchors = getVehicleAnchors(state, v.artId);
   if (!anchors) return { x: v.x, y: v.y, kind: 'center' };
   if (anchors.seats && anchors.seats[0]) {
     return Object.assign(vehicleAnchorWorld(v, anchors.seats[0]), {
@@ -314,7 +314,7 @@ export function vehicleEnterAnchor(v, facingRad, keyInt) {
 
 export function vehicleExitAnchor(v, facingRad, keyInt) {
   const state = vehicleVisualState(v);
-  const anchors = getVehicleAnchors(state);
+  const anchors = getVehicleAnchors(state, v.artId);
   if (!anchors || !anchors.areas || !anchors.areas.length) {
     return { x: v.x, y: v.y, kind: 'center' };
   }

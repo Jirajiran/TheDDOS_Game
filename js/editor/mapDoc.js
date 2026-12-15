@@ -8,7 +8,9 @@ import { normalizeTeamRows, teamIdsFromDoc } from '../defs/teams.js';
 import {
   createDefaultMapDocCore,
   sanitizeMapDocCore,
+  syncRulesUpgrades,
 } from './defaultMapFactory.js';
+import { GAME_PACK } from '../defs/gamePack.js';
 import { bakeTacticalData, needsTacticalBake } from './tacticalBaker.js';
 
 export const PATH_SIZE = 1024;
@@ -567,6 +569,12 @@ export function clampRect(rect, world) {
  */
 export function prepareMapForPackaging(doc, opts) {
   const next = sanitizeMapDoc(cloneData(doc));
+  // Upgrade pulse table derives from ticked records (newest first);
+  // merge keeps edited times/outputs, pack seeds new rows.
+  syncRulesUpgrades(
+    next,
+    GAME_PACK && GAME_PACK.weaponUpgrades ? GAME_PACK.weaponUpgrades.upgrades : null
+  );
   if ((opts && opts.forceBake) || needsTacticalBake(next)) {
     bakeTacticalData(next, { force: !!(opts && opts.forceBake) });
   } else {

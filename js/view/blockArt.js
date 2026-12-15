@@ -3,7 +3,12 @@
  * Local offsets use SizeView center as origin (same contract as vehicle hull).
  */
 
-import { BLOCK_ART_FILE, BLOCK_ART_IDS } from '../assets/closedCatalog.js';
+import {
+  BLOCK_ART_FILE,
+  BLOCK_ART_IDS,
+  discoverArtGroups,
+  listDiscoveredGroups,
+} from '../assets/closedCatalog.js';
 import { readSvgText } from '../assets/readSvgText.js';
 import { L3_SIZE } from '../config.js';
 import { pixelFrameForBounds, rasterMarkupToEntry } from './artPool.js';
@@ -37,6 +42,21 @@ function localOffset(el) {
 
 function isSizeViewId(id) {
   return stripFlSuffix(id || '').indexOf('SizeView') === 0;
+}
+
+/**
+ * Clamp a measured SizeView size to whole 64px cells.
+ * Measured values carry drawing-software fractions (63.5 / 127.5 / 128.1) —
+ * snap to the canonical cell grid (round(size/64), min 1) so every size
+ * formula downstream works in exact cells × 64, never in raw fractions.
+ */
+function cellsFromSize(sizeW, sizeH) {
+  const w = Number(sizeW);
+  const h = Number(sizeH);
+  return {
+    w: Number.isFinite(w) && w > 0 ? Math.max(1, Math.round(w / 64)) : 1,
+    h: Number.isFinite(h) && h > 0 ? Math.max(1, Math.round(h / 64)) : 1,
+  };
 }
 
 function unionBox(a, b) {
@@ -210,6 +230,26 @@ async function collectGroupArt(sourceDoc, defs, groupId) {
       hideEl(hidePaint[i]);
     }
   }
+  // Gimmick sidecars — detach before raster; missing parts are fine.
+  const lightWrap = document.createElementNS(SVG_NS, 'g');
+  const barrelWrap = document.createElementNS(SVG_NS, 'g');
+  const sideNodes = Array.prototype.slice.call(painted.querySelectorAll('[id]'));
+  for (let i = 0; i < sideNodes.length; i++) {
+    const el = sideNodes[i];
+    if (!el.parentNode) continue;
+    const base = stripFlSuffix(el.getAttribute('id') || '');
+    if (/^Grimmick_Acton_/i.test(base) || /^Grimmic_Sensor$/i.test(base)) continue;
+    const isOff = /light.*(_off|off)$|(_off|off).*light/i.test(base);
+    if (isOff) {
+      hideEl(el);
+    } else if (/light/i.test(base)) {
+      el.parentNode.removeChild(el);
+      lightWrap.appendChild(el);
+    } else if (/^Grimmick?_(Barrel|PreBullet)/i.test(base)) {
+      el.parentNode.removeChild(el);
+      barrelWrap.appendChild(el);
+    }
+  }
   const markup =
     `<svg xmlns="${SVG_NS}" xmlns:xlink="http://www.w3.org/1999/xlink" ` +
     `width="${framePx.width}" height="${framePx.height}" ` +
@@ -219,7 +259,7 @@ async function collectGroupArt(sourceDoc, defs, groupId) {
     `</svg>`;
   const entry = await rasterMarkupToEntry(markup, framePx.width, framePx.height);
   const img = entry && entry.image;
-  return {
+  const out = {
     pivots,
     // one cell — guns stay 1:1; sizeBox carries full W×H footprint
     sizeSide: oneSide,
@@ -227,7 +267,30 @@ async function collectGroupArt(sourceDoc, defs, groupId) {
     origin,
     img,
     layout: vb,
+    light: null,
+    barrel: null,
   };
+  async function rasterSide(wrap, smoothAlpha) {
+    if (!wrap.childNodes.length) return null;
+    const m =
+      `<svg xmlns="${SVG_NS}" xmlns:xlink="http://www.w3.org/1999/xlink" ` +
+      `width="${framePx.width}" height="${framePx.height}" ` +
+      `viewBox="${vb.x} ${vb.y} ${vb.w} ${vb.h}">` +
+      new XMLSerializer().serializeToString(defs) +
+      new XMLSerializer().serializeToString(wrap) +
+      `</svg>`;
+    // Light keeps authored gradient alpha; barrel keeps hard pixel alpha.
+    const e = await rasterMarkupToEntry(
+      m,
+      framePx.width,
+      framePx.height,
+      smoothAlpha ? { keepAlpha: true } : null
+    );
+    return e && e.image ? { img: e.image, layout: vb, origin } : null;
+  }
+  out.light = await rasterSide(lightWrap, true);
+  out.barrel = await rasterSide(barrelWrap);
+  return out;
 }
 
 export function preloadBlockArt() {
@@ -252,8 +315,15 @@ export function preloadBlockArt() {
     const defsNode = defs
       ? defs.cloneNode(true)
       : document.createElementNS(SVG_NS, 'defs');
-    for (let i = 0; i < BLOCK_ART_IDS.length; i++) {
-      const id = BLOCK_ART_IDS[i];
+    // SVG-driven: every SizeView+Art_1 group in Block_Catalog, plus legacy ids.
+    discoverArtGroups(doc, 'Block_Catalog.svg');
+    const ids = BLOCK_ART_IDS.slice();
+    const found = listDiscoveredGroups('Block_Catalog.svg');
+    for (let i = 0; i < found.length; i++) {
+      if (ids.indexOf(found[i]) < 0) ids.push(found[i]);
+    }
+    for (let i = 0; i < ids.length; i++) {
+      const id = ids[i];
       const art = await collectGroupArt(doc, defsNode, id);
       if (art) _anchors.set(id, art);
     }
@@ -275,7 +345,7 @@ export function getBlockHullArt(artId) {
  * Draw BlockArt hull into footprint. Returns true when real art painted
  * (no empty color rect).
  */
-export function drawBlockHull(ctx, artId, x, y, w, h) {
+export function drawBlockHull(ctx, artId, x, y, w, h, opts) {
   const art = getBlockHullArt(artId);
   if (!art || !art.img || !art.layout || !(art.layout.w > 0)) return false;
   const sizeBox = art.sizeBox;
@@ -285,8 +355,10 @@ export function drawBlockHull(ctx, artId, x, y, w, h) {
     x: art.layout.x + art.layout.w * 0.5,
     y: art.layout.y + art.layout.h * 0.5,
   };
-  const scaleX = w > 0 ? w / boxW : 1;
-  const scaleY = h > 0 ? h / boxH : scaleX;
+  // Uniform scale from whole cells of the authored SizeView (never per-axis
+  // stretch): 1 cell = 64px, so scale = destW / (cellsW × 64).
+  const cells = cellsFromSize(boxW, boxH);
+  const scale = w > 0 ? w / (cells.w * 64) : 1;
   const cx = x + w * 0.5;
   const cy = y + h * 0.5;
   ctx.save();
@@ -294,11 +366,38 @@ export function drawBlockHull(ctx, artId, x, y, w, h) {
   ctx.imageSmoothingEnabled = false;
   ctx.drawImage(
     art.img,
-    (art.layout.x - origin.x) * scaleX,
-    (art.layout.y - origin.y) * scaleY,
-    art.layout.w * scaleX,
-    art.layout.h * scaleY
+    (art.layout.x - origin.x) * scale,
+    (art.layout.y - origin.y) * scale,
+    art.layout.w * scale,
+    art.layout.h * scale
   );
+  // Gimmick sidecars (optional): light = Hard Light; barrel = recoil offset
+  // in world space (opts.dx/dy) — blocks are unrotated, turret aim decides.
+  // opts.lightAlpha = time-of-day intensity (caller: nightBlend; 0 by day).
+  const lightAlpha =
+    opts && typeof opts.lightAlpha === 'number' ? opts.lightAlpha : 1;
+  const drawSide = (side, mode, dx, dy) => {
+    if (!side || !side.img || !side.layout) return;
+    if (mode === 'hard-light') {
+      ctx.globalCompositeOperation = 'hard-light';
+      if (lightAlpha >= 0 && lightAlpha < 1) ctx.globalAlpha = lightAlpha;
+    }
+    ctx.drawImage(
+      side.img,
+      (side.layout.x - origin.x) * scale + dx,
+      (side.layout.y - origin.y) * scale + dy,
+      side.layout.w * scale,
+      side.layout.h * scale
+    );
+    if (mode === 'hard-light') {
+      ctx.globalCompositeOperation = 'source-over';
+      ctx.globalAlpha = 1;
+    }
+  };
+  drawSide(art.light, 'hard-light', 0, 0);
+  const recoilDx = opts && typeof opts.dx === 'number' ? opts.dx : 0;
+  const recoilDy = opts && typeof opts.dy === 'number' ? opts.dy : 0;
+  drawSide(art.barrel, 'normal', recoilDx, recoilDy);
   ctx.restore();
   return true;
 }
@@ -324,13 +423,14 @@ export function blockTurretWorldPoints(block) {
       : { x: 0, y: 0 });
   const boxW = sizeBox && sizeBox.w > 0 ? sizeBox.w : anchors.sizeSide || 64;
   const boxH = sizeBox && sizeBox.h > 0 ? sizeBox.h : anchors.sizeSide || 64;
-  const scaleX = block.w > 0 ? block.w / boxW : L3_SIZE / (anchors.sizeSide || 64);
-  const scaleY = block.h > 0 ? block.h / boxH : scaleX;
+  // Same uniform cell scale as drawBlockHull — pivots stay glued to the art.
+  const cells = cellsFromSize(boxW, boxH);
+  const scale = block.w > 0 ? block.w / (cells.w * 64) : L3_SIZE / 64;
   const out = [];
   for (let i = 0; i < anchors.pivots.length; i++) {
     const p = anchors.pivots[i];
-    const lx = ((p.x || 0) - origin.x) * scaleX;
-    const ly = ((p.y || 0) - origin.y) * scaleY;
+    const lx = ((p.x || 0) - origin.x) * scale;
+    const ly = ((p.y || 0) - origin.y) * scale;
     out.push({ x: cx + lx, y: cy + ly });
   }
   return out.length ? out : [{ x: cx, y: cy }];

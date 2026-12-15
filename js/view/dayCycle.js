@@ -14,6 +14,12 @@ function cfg() {
   return getDayConfig();
 }
 
+/** Per-map day config (Editor Rules → doc.rules.day merged over the pack in
+ * applyEditorMap). Falls back to pack day.json when unset. */
+export function dayConfigOf(match) {
+  return (match && match.dayConfig) || cfg();
+}
+
 /** Clock hour 0–24 from simTime; simTime 0 = startHour. */
 export function getClockHourFloat(simTimeSec, day) {
   const d = day || cfg();
@@ -64,7 +70,7 @@ export function getDayBarPhase(simTimeSec, day) {
 /** Smooth night blend on match (for overlay + camera tween). */
 export function tickNightBlend(match, dt) {
   if (!match) return 0;
-  const d = cfg();
+  const d = dayConfigOf(match);
   const target = getNight01(match.simTime || 0, d);
   const speed =
     typeof d.nightCameraTweenPerSec === 'number'
@@ -113,7 +119,7 @@ export function getAiFireDecisionRangePx(weapon, match, unit) {
   if (base <= 0) return 0;
   if (!unit || !match) return base;
 
-  const d = cfg();
+  const d = dayConfigOf(match);
   const night01 = getNight01(match.simTime || 0, d);
 
   if (unit.role === 'enemy') {

@@ -5,6 +5,10 @@
 
 import {
   BULLET_ART_IDS,
+  discoverArtGroups,
+  listBulletArtIds,
+  listDiscoveredGroups,
+  resolveDiscoveredGroupId,
   ICON_ITEM_FILE,
   ITEM_HOLD_FILE,
   UNIT_TEMPLATE_FILE,
@@ -29,6 +33,8 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 
 /** @type {Map<string, HTMLImageElement|null>} */
 const _images = new Map();
+/** Gimmick barrel sidecars (recoil layer), keyed like _images. */
+const _barrelImages = new Map();
 /** @type {Promise<void>|null} */
 let _load = null;
 /** @type {Record<string, {arm1:object, arm2:object}>|null} */
@@ -77,7 +83,7 @@ function sizeViewOffsetInGroup(group) {
   const nodes = group.querySelectorAll('[id]');
   for (let i = 0; i < nodes.length; i++) {
     const id = String(nodes[i].getAttribute('id') || '').replace(/(_FL)+$/g, '');
-    if (/^SizeView(_\d+)?$/i.test(id)) {
+    if (/^SizeView([_-]\d+)?$/i.test(id)) {
       return readTransformTranslate(nodes[i].getAttribute('transform'));
     }
   }
@@ -473,6 +479,49 @@ async function rasterLocal(defs, clone, box, pad, framePx) {
 async function rasterGroup(sourceDoc, defs, groupId, variant) {
   const painted = prepareClone(sourceDoc, groupId, variant);
   if (!painted) return null;
+  // Barrel gimmick → recoil sidecar sharing the main frame (if authored).
+  if (variant === 'base' || variant === 'rpg-loaded' || variant === 'rpg-empty' || variant === 'pyro-body') {
+    const src = sourceDoc.getElementById(groupId);
+    if (src) {
+      const raw = src.cloneNode(true);
+      raw.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
+      normalizeCloneToSizeViewOrigin(raw);
+      const barrelNodes = [];
+      const all = raw.querySelectorAll('[id]');
+      for (let i = 0; i < all.length; i++) {
+        const id = String(all[i].getAttribute('id') || '').replace(/(_FL)+$/g, '');
+        if (/^Grimmick?_(Barrel|PreBullet)/i.test(id)) barrelNodes.push(all[i]);
+      }
+      for (let i = 0; i < barrelNodes.length; i++) {
+        if (barrelNodes[i].parentNode) barrelNodes[i].parentNode.removeChild(barrelNodes[i]);
+      }
+      if (barrelNodes.length) {
+        const bhost = mountHost(defs.cloneNode(true));
+        const wrap = document.createElementNS(SVG_NS, 'g');
+        // Carry the raw root transform (SizeView-normalize) the detached
+        // nodes lost, so the sidecar shares the main raster frame 1:1.
+        const rawTransform = raw.getAttribute('transform');
+        if (rawTransform && rawTransform !== 'matrix(1,0,0,1,0,0)') {
+          wrap.setAttribute('transform', rawTransform);
+        }
+        for (let i = 0; i < barrelNodes.length; i++) wrap.appendChild(barrelNodes[i]);
+        bhost.appendChild(wrap);
+        // Some barrel groups wrap real art in children whose own bbox works
+        // even when the wrapper's getBBox is empty — union child boxes (CTM).
+        let bframe = measureBox(wrap);
+        if (!bframe) {
+          for (let i = 0; i < wrap.childNodes.length; i++) {
+            const kid = wrap.childNodes[i];
+            const kb = kid && kid.getBBox ? measureBox(kid) : null;
+            if (kb) bframe = bframe ? unionBox(bframe, kb) : kb;
+          }
+        }
+        bhost.remove();
+        if (bframe) painted._barrelWrap = wrap;
+        if (bframe) painted._barrelFrame = bframe;
+      }
+    }
+  }
   const firePivot = painted._firePivot || null;
   const host = mountHost(defs.cloneNode(true));
   host.appendChild(painted);
@@ -481,6 +530,15 @@ async function rasterGroup(sourceDoc, defs, groupId, variant) {
   host.remove();
   const img = await rasterLocal(defs, painted, frame);
   if (img && firePivot) img._firePivot = firePivot;
+  // Recoil barrel sidecar — same viewBox as main so it composites 1:1.
+  if (img && painted._barrelWrap) {
+    try {
+      const bimg = await rasterLocal(defs, painted._barrelWrap, frame);
+      if (bimg) img._barrelImg = bimg;
+    } catch (e) {
+      /* missing barrel art is fine */
+    }
+  }
   return img;
 }
 
@@ -687,6 +745,10 @@ export function preloadWeaponBtnArt(table) {
       if (iconDoc.querySelector('parsererror')) iconDoc = null;
       else iconDefs = iconDoc.querySelector('defs') || defs;
     }
+    // SVG-driven discovery (SizeView+Art_1 / plate+Art_1, no MockUp): new
+    // Weapon_*/Bullet_*/Icon* groups load with no table edit.
+    discoverArtGroups(doc, 'Weapon_Catalog.svg');
+    if (iconDoc) discoverArtGroups(iconDoc, 'Icon_Catalog.svg');
     const ids = Object.keys(table);
     for (let i = 0; i < ids.length; i++) {
       const id = ids[i];
@@ -725,14 +787,38 @@ export function preloadWeaponBtnArt(table) {
       if (spec.icon) {
         const iconSrc = iconDoc || doc;
         const iconDefNode = iconDefs || defs;
-        const icon = await rasterIcon(iconSrc, iconDefNode, spec.icon);
+        // Legacy logical icon ids (Icon_Colt_1911) → real IconGun_* groups.
+        const realIcon = resolveDiscoveredGroupId(spec.icon) || spec.icon;
+        const icon = await rasterIcon(iconSrc, iconDefNode, realIcon);
         _images.set('icon:' + id, icon);
         _images.set('icon:' + spec.icon, icon);
+        _images.set('icon:' + realIcon, icon);
       }
     }
-    // All closed Bullet_* arts — weapons pick via bulletArtId, not hardcode.
-    for (let b = 0; b < BULLET_ART_IDS.length; b++) {
-      const artId = BULLET_ART_IDS[b];
+    // Discovered Weapon_* groups not in the table (new guns/tank guns):
+    // raster under their own group id so authored artId resolves directly.
+    const weaponGroups = listDiscoveredGroups('Weapon_Catalog.svg');
+    for (let w = 0; w < weaponGroups.length; w++) {
+      const gid = weaponGroups[w];
+      if (!/^Weapon_/i.test(gid)) continue;
+      if (_images.get(gid + ':base')) continue;
+      const img = await rasterGroup(doc, defs, gid, 'base');
+      if (img) _images.set(gid + ':base', img);
+    }
+    // Discovered icons not bound to a table row (new Icon*/IconSkill_*).
+    if (iconDoc) {
+      const iconGroups = listDiscoveredGroups('Icon_Catalog.svg');
+      for (let w = 0; w < iconGroups.length; w++) {
+        const gid = iconGroups[w];
+        if (_images.get('icon:' + gid)) continue;
+        const icon = await rasterIcon(iconDoc, iconDefs || defs, gid);
+        if (icon) _images.set('icon:' + gid, icon);
+      }
+    }
+    // Bullet_* arts: discovered set first, legacy closed set as alias fallback.
+    const bulletIds = listBulletArtIds();
+    for (let b = 0; b < bulletIds.length; b++) {
+      const artId = bulletIds[b];
       const img = await rasterProjectile(doc, defs, artId);
       _images.set('proj:' + artId, img);
     }
@@ -742,6 +828,12 @@ export function preloadWeaponBtnArt(table) {
 
 export function getWeaponBtnImage(weaponId, variant) {
   return _images.get(artKey(weaponId) + ':' + variant) || null;
+}
+
+/** Gimmick barrel sidecar image (recoil layer) or null when not authored. */
+export function getWeaponBtnBarrelImage(weaponId, variant) {
+  const img = getWeaponBtnImage(weaponId, variant);
+  return (img && img._barrelImg) || null;
 }
 
 /** Local SVG viewBox the weapon raster uses. SizeView sits inside this frame. */

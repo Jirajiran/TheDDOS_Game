@@ -139,6 +139,221 @@ export function applyBaseChunkPipeMask(match) {
   match.baseChunk.navPoints = mask.navPoints;
 }
 
+/**
+ * Workshop ownership lives on the WORK skill itself — never on the host kind
+ * and never on a separate "open panel" skill:
+ *  - GENERATE_RESOURCE opens the gen panel; its stock/timer live PER ROW
+ *    (`_genStock[skillId + ':r' + rowIndex]`), rows = the Gen list.
+ *  - UPGRADE_ITEM opens the upgrade panel; which records the machine can
+ *    convert and how fast (%) is per-row in THAT skill. The input→output
+ *    pulse (name → new item + timeSec) lives once in `rules.upgrades`
+ *    (Editor Rules table), falling back to the pack's weapon_upgrades.
+ * Either skill on any block makes that block the owner of that shop.
+ */
+
+function resolveMatchSkillsMapEarly(match) {
+  const doc = (match && (match.editorMapDoc || match.mapDoc)) || null;
+  return doc && doc.skills ? doc.skills : null;
+}
+
+/** Skill ids attached to a block host (record `skills` mirrored at place). */
+function blockSkillIds(block) {
+  return block && Array.isArray(block.skills) ? block.skills : [];
+}
+
+/** First attached skill def whose effect matches `type`, or null. */
+function blockSkillByEffect(match, block, type, effectType) {
+  const skillsMap = resolveMatchSkillsMapEarly(match);
+  if (!skillsMap) return null;
+  const ids = blockSkillIds(block);
+  for (let i = 0; i < ids.length; i++) {
+    const sid = ids[i];
+    if (typeof sid !== 'string' || !sid) continue;
+    const def = skillsMap[sid];
+    if (!def || def.pending) continue;
+    const effect = def.effect || {};
+    if (effect.type === type || def.effectType === effectType) return def;
+  }
+  return null;
+}
+
+/** First GENERATE_RESOURCE skill id attached to a block, or null. */
+function blockGenSkillId(match, block) {
+  const def = blockSkillByEffect(match, block, 'GENERATE_RESOURCE', 'Generate');
+  return def ? def.id : null;
+}
+
+/** First UPGRADE_ITEM skill def attached to a block, or null. */
+function blockUpgradeSkill(match, block) {
+  return blockSkillByEffect(match, block, 'UPGRADE_ITEM', 'Upgrade');
+}
+
+/**
+ * Generate rows of a skill def: `effect.rows` when present; legacy single
+ * fields act as one row. Row timers/stock key by index (`sid:r0`, `sid:r1`…).
+ */
+function genRowsOf(def) {
+  const effect = (def && def.effect) || {};
+  if (Array.isArray(effect.rows) && effect.rows.length) {
+    return effect.rows
+      .map((r) => ({
+        itemId: (r && r.itemId) || '',
+        amount: Math.max(1, Number(r && r.amount) || 1),
+        intervalSec: Math.max(0.25, Number(r && r.intervalSec) || Number(def.cooldownSec) || 30),
+      }))
+      .filter((r) => r.itemId);
+  }
+  return [
+    {
+      itemId: effect.itemId || '',
+      amount: Math.max(1, Number(effect.amount) || 1),
+      intervalSec: Math.max(0.25, Number(effect.intervalSec) || Number(def.cooldownSec) || 30),
+    },
+  ];
+}
+
+/** Per-row generate stock map (the only stock store for skill-driven gen). */
+function genStockMap(block) {
+  if (!block._genStock || typeof block._genStock !== 'object') {
+    block._genStock = Object.create(null);
+  }
+  return block._genStock;
+}
+
+function genStockOf(block, key) {
+  const map = genStockMap(block);
+  const n = key ? map[key] : 0;
+  return Math.max(0, Number(n) || 0);
+}
+
+/** Sum of every GENERATE_RESOURCE row stock on this host (hint/display). */
+export function blockGenStockTotal(match, block) {
+  if (!block || !block.alive) return 0;
+  const skillsMap = resolveMatchSkillsMapEarly(match);
+  if (!skillsMap) return 0;
+  let total = 0;
+  const ids = blockSkillIds(block);
+  for (let i = 0; i < ids.length; i++) {
+    const sid = ids[i];
+    if (typeof sid !== 'string' || !sid) continue;
+    const def = skillsMap[sid];
+    if (!def || def.pending) continue;
+    const effect = def.effect || {};
+    if (effect.type !== 'GENERATE_RESOURCE' && def.effectType !== 'Generate') continue;
+    const rows = genRowsOf(def);
+    for (let r = 0; r < rows.length; r++) total += genStockOf(block, sid + ':r' + r);
+  }
+  return total;
+}
+
+/**
+ * The `upgrades` pulse for one input id: `{ outputId, timeSec }` or null.
+ * Source order: map Rules table (`rules.upgrades`, Editor-set) → pack
+ * `weapon_upgrades` (legacy recipes). Any item kind can be an input.
+ */
+export function upgradeRowFor(match, itemId) {
+  if (!itemId) return null;
+  const list = match && match.mapRules && Array.isArray(match.mapRules.upgrades)
+    ? match.mapRules.upgrades
+    : null;
+  if (list) {
+    for (let i = 0; i < list.length; i++) {
+      const row = list[i];
+      if (row && (row.itemId === itemId || row.inputId === itemId) && row.outputId) {
+        return {
+          outputId: row.outputId,
+          timeSec: Math.max(0.1, Number(row.timeSec) || 10),
+        };
+      }
+    }
+  }
+  const recipe = getUpgradeRecipe(itemId);
+  if (recipe && recipe.resultWeaponId) {
+    return {
+      outputId: recipe.resultWeaponId,
+      timeSec: Math.max(0.1, Number(recipe.upgradeTimeSec) || 10),
+    };
+  }
+  return null;
+}
+
+/** Machine row for `itemId` inside an UPGRADE_ITEM skill, or null. */
+function upgradeSkillRow(def, itemId) {
+  const rows = def && def.effect && Array.isArray(def.effect.rows) ? def.effect.rows : [];
+  for (let i = 0; i < rows.length; i++) {
+    if (rows[i] && rows[i].itemId === itemId) return rows[i];
+  }
+  return null;
+}
+
+/**
+ * Effective conversion for one machine row: the row's OWN cloned
+ * outputId/timeSec win (each machine may format the same item
+ * differently); rows cloned before timeSec existed fall back to the
+ * Rules/pack pulse. Time × skill % (0% = as-is 100%).
+ */
+function upgradeMachineRow(match, def, itemId) {
+  const row = upgradeSkillRow(def, itemId);
+  if (!row) return null;
+  const pulse = upgradeRowFor(match, itemId);
+  const outputId = row.outputId || (pulse && pulse.outputId) || '';
+  if (!outputId) return null;
+  const baseTime =
+    Number(row.timeSec) > 0 ? Number(row.timeSec) : pulse ? pulse.timeSec : 0;
+  if (!(baseTime > 0)) return null;
+  const pct = Number(row.speedPct) || 0;
+  const mult = pct > 0 ? pct / 100 : 1;
+  return { outputId, duration: Math.max(0.1, baseTime * mult) };
+}
+
+/** Upgrade work state per UPGRADE_ITEM skill id on the owner block. */
+function upgradeStateOf(block, skillId) {
+  if (!block._upgradeBySkill || typeof block._upgradeBySkill !== 'object') {
+    block._upgradeBySkill = Object.create(null);
+  }
+  if (!block._upgradeBySkill[skillId]) {
+    block._upgradeBySkill[skillId] = {
+      busy: false,
+      timer: 0,
+      duration: 0,
+      weaponId: null,
+      resultId: null,
+      sourceId: null,
+    };
+  }
+  return block._upgradeBySkill[skillId];
+}
+
+/** Shop summary for sim.js/UI: attached UPGRADE_ITEM skill + its live state. */
+export function upgradeInfoFor(match, block) {
+  if (!block || !block.alive) return null;
+  const def = blockUpgradeSkill(match, block);
+  if (def) {
+    const st = upgradeStateOf(block, def.id);
+    return {
+      skillId: def.id,
+      busy: !!st.busy,
+      timer: st.timer,
+      duration: st.duration || 0,
+      weaponId: st.weaponId,
+      resultId: st.resultId,
+      sourceId: st.sourceId,
+    };
+  }
+  if (block.isFactory) {
+    return {
+      skillId: null,
+      busy: !!block.factoryBusy,
+      timer: block.factoryTimer,
+      duration: block.factoryDuration || 0,
+      weaponId: block.factoryWeaponId,
+      resultId: block._pendingResult || null,
+      sourceId: block.factorySourceId,
+    };
+  }
+  return null;
+}
+
 export function distToBlockAABB(px, py, b) {
   const nx = Math.max(b.x, Math.min(px, b.x + b.w));
   const ny = Math.max(b.y, Math.min(py, b.y + b.h));
@@ -166,7 +381,17 @@ export function findInteractTarget(match, unit, radius = GAME_PACK.interactRadiu
   for (let i = 0; i < match.blocks.length; i++) {
     const b = match.blocks[i];
     if (!b.alive) continue;
-    if (!(b.canToggle || b.isGen || b.isFactory || b.isDefeatCondition)) continue;
+    if (
+      !(
+        b.canToggle ||
+        b.isGen ||
+        b.isFactory ||
+        b.isDefeatCondition ||
+        blockGenSkillId(match, b) ||
+        blockUpgradeSkill(match, b)
+      )
+    )
+      continue;
     const d = distToBlockAABB(unit.x, unit.y, b);
     if (d > radius) continue;
     const cx = (b.x || 0) + (b.w || 64) * 0.5;
@@ -200,9 +425,27 @@ export function tryInteract(match, unit) {
     return;
   }
 
-  // Gen / Base → request UI panel (app opens receive panel; no window.prompt).
+  // Panels follow the work skills themselves: Generate → gen panel,
+  // UPGRADE_ITEM → upgrade panel. Host kind/flags never gate them; only
+  // the owner team may use its shop (same-team, like the legacy flow).
   if (unit.role !== 'player') return;
 
+  const sameTeam = (unit.team | 0) === (best.team | 0);
+  if (sameTeam && blockUpgradeSkill(match, best)) {
+    interactFactory(match, best);
+    return;
+  }
+  if (sameTeam && blockGenSkillId(match, best)) {
+    match.pendingUi = {
+      type: 'receive-gen',
+      blockId: best.id,
+      skillId: blockGenSkillId(match, best),
+    };
+    match.interactPrompt = `E: Gen ${blockGenStockTotal(match, best)}`;
+    return;
+  }
+
+  // Legacy fallbacks (pack records without work skills).
   if (best.isGen && best.genRate) {
     match.pendingUi = {
       type: 'receive-gen',
@@ -228,9 +471,55 @@ export function tryInteract(match, unit) {
 
 /** Snapshot for Gen receive panel. */
 
-export function getGenReceiveState(match, blockId) {
+export function getGenReceiveState(match, blockId, skillId) {
   const block = findBlockById(match, blockId);
-  if (!block || !block.alive || !block.isGen) return null;
+  if (!block || !block.alive) return null;
+  // Skill-driven path: stock/item/timer belong to ONE Generate skill.
+  const sid = skillId || blockGenSkillId(match, block);
+  if (sid) {
+    const skillsMap = resolveMatchSkillsMapEarly(match);
+    const def = skillsMap ? skillsMap[sid] : null;
+    if (def && !def.pending) {
+      const timers = block._skillGenTimers || {};
+      const rows = genRowsOf(def).map((row, index) => {
+        const key = sid + ':r' + index;
+        return {
+          rowKey: key,
+          itemId: row.itemId,
+          stock: genStockOf(block, key),
+          stockMax: 64,
+          timerSec: Math.max(0, Number(timers[key]) || 0),
+          intervalSec: row.intervalSec,
+          amountPerTick: row.amount,
+        };
+      });
+      const first = rows[0] || {
+        itemId: '',
+        stock: 0,
+        stockMax: 64,
+        timerSec: 0,
+        intervalSec: 30,
+        amountPerTick: 1,
+      };
+      return {
+        blockId: block.id,
+        skillId: sid,
+        label: block.label || block.itemId || 'Gen',
+        // Legacy mirrors of row 0 (older UI reads these).
+        itemId: first.itemId,
+        stock: first.stock,
+        stockMax: first.stockMax,
+        timerSec: first.timerSec,
+        intervalSec: first.intervalSec,
+        amountPerTick: first.amountPerTick,
+        rows,
+        hp: block.hp,
+        maxHp: block.maxHp,
+      };
+    }
+  }
+  // Legacy genRate path (pack records without skill gen yet).
+  if (!block.isGen) return null;
   return {
     blockId: block.id,
     label: block.label || block.itemId || 'Gen',
@@ -264,9 +553,52 @@ export function aabbRayExitDist(hw, hh, cos, sin) {
  *   When set, spawn at AABB surface + dropEjectMargin along player dir.
  */
 
-export function takeGenResources(match, blockId, amount = Infinity) {
+export function takeGenResources(match, blockId, amount = Infinity, skillId, itemIdHint) {
   const block = findBlockById(match, blockId);
-  if (!block || !block.alive || !block.isGen || !block.genRate) {
+  if (!block || !block.alive) {
+    return { taken: 0, itemId: null, reason: 'No gen' };
+  }
+  // Skill path: take from ONE Gen row's stock (never a shared block pool).
+  // `itemIdHint` picks the row; without it, the first row holding stock.
+  const sid = skillId || blockGenSkillId(match, block);
+  if (sid) {
+    const skillsMap = resolveMatchSkillsMapEarly(match);
+    const def = skillsMap ? skillsMap[sid] : null;
+    if (def && !def.pending) {
+      const rows = genRowsOf(def);
+      let rowIndex = -1;
+      for (let r = 0; r < rows.length; r++) {
+        if (itemIdHint && rows[r].itemId === itemIdHint) {
+          rowIndex = r;
+          break;
+        }
+        if (!itemIdHint && genStockOf(block, sid + ':r' + r) > 0) {
+          rowIndex = r;
+          break;
+        }
+      }
+      if (rowIndex < 0 && itemIdHint) {
+        return { taken: 0, itemId: itemIdHint, reason: 'Empty' };
+      }
+      if (rowIndex < 0) rowIndex = 0;
+      const itemId = rows[rowIndex] ? rows[rowIndex].itemId : '';
+      const key = sid + ':r' + rowIndex;
+      const stock = genStockOf(block, key);
+      const want = Math.min(stock, Number.isFinite(amount) ? amount : stock);
+      if (want <= 0) return { taken: 0, itemId, reason: 'Empty' };
+      const cx = block.x + block.w / 2;
+      const cy = block.y + block.h / 2;
+      const boxHalf = { hw: block.w * 0.5, hh: block.h * 0.5 };
+      if (!ejectDropTowardPlayer(match, cx, cy, itemId, want, boxHalf)) {
+        return { taken: 0, itemId, reason: 'Drop failed' };
+      }
+      genStockMap(block)[key] = stock - want;
+      match.interactPrompt = `Ejected ${want} ${itemId} — walk to pick up`;
+      return { taken: want, itemId, mode: 'world_drop' };
+    }
+  }
+  // Legacy genRate path.
+  if (!block.isGen || !block.genRate) {
     return { taken: 0, itemId: null, reason: 'No gen' };
   }
   const itemId = block.genRate.itemId;
@@ -366,25 +698,61 @@ export function findBlockById(match, blockId) {
   return null;
 }
 
+/**
+ * Upgrade work state lives on the UPGRADE_ITEM skill's owner block,
+ * per skill id (`_upgradeBySkill`). Legacy isFactory blocks keep `factory*`.
+ * A deposit needs BOTH: a pulse row (rules.upgrades / pack) AND a machine
+ * row in this skill (what this machine can do + its speed % for that record).
+ */
+function upgradeStateFor(match, block) {
+  const def = blockUpgradeSkill(match, block);
+  return def ? upgradeStateOf(block, def.id) : null;
+}
+
 export function interactFactory(match, factory) {
   match.pendingUi = { type: 'upgrade', blockId: factory.id };
-  if (factory.factoryBusy) {
-    match.interactPrompt = `Factory: ${Math.ceil(factory.factoryTimer)}s left`;
-  } else if (factory.factoryWeaponId) {
+  const info = upgradeInfoFor(match, factory);
+  if (info && info.busy) {
+    match.interactPrompt = `Factory: ${Math.ceil(info.timer)}s left`;
+  } else if (info && info.weaponId) {
     match.interactPrompt = 'Factory: upgrade ready';
   } else {
-    match.interactPrompt = 'Factory: put a weapon in';
+    match.interactPrompt = 'Factory: put an item in';
   }
 }
 
-/** Start an upgrade from one inventory slot. Guns with no recipe stay put. */
+/** Start a conversion from one inventory slot. Items with no machine row stay put. */
 export function depositFactoryWeapon(match, factory, slotIndex) {
   if (!match || !factory || !factory.alive) return 'closed';
-  if (factory.factoryBusy || factory.factoryWeaponId) return 'busy';
+  const info = upgradeInfoFor(match, factory);
+  if (info && (info.busy || info.weaponId)) return 'busy';
   const slot = match.inventory && match.inventory[slotIndex];
+  if (!slot) return 'not-weapon';
+  const itemId = slot.weaponId || slot.itemId;
+  if (!itemId) return 'not-weapon';
+  const def = blockUpgradeSkill(match, factory);
+  if (def) {
+    // This machine's own cloned row decides output + time (Rules/pack
+    // pulse only seeds rows that predate cloning).
+    const conv = upgradeMachineRow(match, def, itemId);
+    if (!conv) {
+      match.interactPrompt = 'No upgrade recipe';
+      return 'no-recipe';
+    }
+    const st = upgradeStateOf(factory, def.id);
+    st.busy = true;
+    st.duration = conv.duration;
+    st.timer = conv.duration;
+    st.sourceId = itemId;
+    st.resultId = conv.outputId;
+    st.weaponId = null;
+    consumeSlotItem(match.inventory, slotIndex, 1);
+    match.interactPrompt = `Upgrading → ${conv.outputId}`;
+    return 'ok';
+  }
+  // Legacy isFactory: weapons only, pack recipes.
   if (!isWeaponSlot(slot)) return 'not-weapon';
-  const weaponId = slot.weaponId || slot.itemId;
-  const recipe = getUpgradeRecipe(weaponId);
+  const recipe = getUpgradeRecipe(itemId);
   if (!recipe) {
     match.interactPrompt = 'No upgrade recipe';
     return 'no-recipe';
@@ -392,7 +760,7 @@ export function depositFactoryWeapon(match, factory, slotIndex) {
   factory.factoryBusy = true;
   factory.factoryDuration = recipe.upgradeTimeSec;
   factory.factoryTimer = recipe.upgradeTimeSec;
-  factory.factorySourceId = weaponId;
+  factory.factorySourceId = itemId;
   factory._pendingResult = recipe.resultWeaponId;
   factory.factoryWeaponId = null;
   consumeSlotItem(match.inventory, slotIndex, 1);
@@ -400,18 +768,29 @@ export function depositFactoryWeapon(match, factory, slotIndex) {
   return 'ok';
 }
 
-/** Put the finished weapon into the first empty inventory slot. */
+/** Put the finished item into the first empty inventory slot. */
 export function collectFactoryWeapon(match, factory) {
-  if (!match || !factory || factory.factoryBusy || !factory.factoryWeaponId) return 'empty';
-  const leftover = addItemToInventory(match.inventory, factory.factoryWeaponId, 1);
+  if (!match || !factory) return 'empty';
+  const st = upgradeStateFor(match, factory);
+  const busy = st ? st.busy : factory.factoryBusy;
+  const held = st ? st.weaponId : factory.factoryWeaponId;
+  if (busy || !held) return 'empty';
+  const leftover = addItemToInventory(match.inventory, held, 1);
   if (leftover !== 0) {
     match.interactPrompt = 'Inventory full';
     return 'full';
   }
-  factory.factoryWeaponId = null;
-  factory.factorySourceId = null;
-  factory.factoryDuration = 0;
-  factory._pendingResult = null;
+  if (st) {
+    st.weaponId = null;
+    st.sourceId = null;
+    st.duration = 0;
+    st.resultId = null;
+  } else {
+    factory.factoryWeaponId = null;
+    factory.factorySourceId = null;
+    factory.factoryDuration = 0;
+    factory._pendingResult = null;
+  }
   match.interactPrompt = 'Upgrade collected';
   return 'ok';
 }
@@ -419,7 +798,21 @@ export function collectFactoryWeapon(match, factory) {
 export function updateFactory(match, dt) {
   for (let i = 0; i < match.blocks.length; i++) {
     const b = match.blocks[i];
-    if (!b.alive || !b.isFactory || !b.factoryBusy) continue;
+    if (!b.alive) continue;
+    // Skill-owned upgrade work (any block ticking UPGRADE_ITEM).
+    const st = upgradeStateFor(match, b);
+    if (st && st.busy) {
+      st.timer -= dt;
+      if (st.timer <= 0) {
+        st.timer = 0;
+        st.busy = false;
+        st.weaponId = st.resultId || st.weaponId;
+        st.resultId = null;
+      }
+      continue;
+    }
+    // Legacy isFactory work.
+    if (!b.isFactory || !b.factoryBusy) continue;
     b.factoryTimer -= dt;
     if (b.factoryTimer <= 0) {
       b.factoryTimer = 0;
@@ -492,6 +885,10 @@ export function destroyBlock(match, block, opts = {}) {
     block.genStock = 0;
     block.genTimer = 0;
   }
+  // Per-row gen stock + per-skill upgrade work die with their owner.
+  block._genStock = Object.create(null);
+  block._upgradeBySkill = Object.create(null);
+  block._skillGenTimers = Object.create(null);
   clearFootprint(match.occupancy, block.gx, block.gy, block.fw, block.fh);
 
   // Piercing resources counts as block cost only — no loot drop.
@@ -605,30 +1002,20 @@ function tickBlockGenerateSkills(match, block, dt) {
       effect.type === 'GENERATE_RESOURCE' ||
       def.effectType === 'Generate';
     if (!isGen) continue;
-    const interval = Math.max(0.25, Number(effect.intervalSec) || Number(def.cooldownSec) || 30);
-    const amount = Math.max(1, Number(effect.amount) || 1);
-    const itemId = effect.itemId || '';
-    if (!block._skillGenTimers[sid]) block._skillGenTimers[sid] = interval;
-    block._skillGenTimers[sid] -= dt;
-    if (block._skillGenTimers[sid] > 0) continue;
-    block._skillGenTimers[sid] = interval;
-    // Mirror into genStock when this is a Gen host; else grow generatorList row.
-    if (block.isGen || block.genRate) {
-      block.genStock = Math.min(block.genStockMax || 64, (block.genStock || 0) + amount);
-      if (itemId && block.genRate && !block.genRate.itemId) block.genRate.itemId = itemId;
-    } else if (Array.isArray(block.generatorList)) {
-      let row = null;
-      for (let g = 0; g < block.generatorList.length; g++) {
-        if (block.generatorList[g] && block.generatorList[g].itemId === itemId) {
-          row = block.generatorList[g];
-          break;
-        }
+    // Each Gen-list row ticks on its own timer into its own stock pool
+    // (`sid:rN`) — rows on one host never share stock or timing.
+    const rows = genRowsOf(def);
+    const map = genStockMap(block);
+    for (let r = 0; r < rows.length; r++) {
+      const row = rows[r];
+      const key = sid + ':r' + r;
+      if (!block._skillGenTimers[key]) block._skillGenTimers[key] = row.intervalSec;
+      block._skillGenTimers[key] -= dt;
+      if (block._skillGenTimers[key] > 0) continue;
+      block._skillGenTimers[key] = row.intervalSec;
+      if (row.itemId) {
+        map[key] = Math.min(64, (map[key] || 0) + row.amount);
       }
-      if (!row && itemId) {
-        row = { itemId, amount, intervalSec: interval, stock: 0, timer: interval };
-        block.generatorList.push(row);
-      }
-      if (row) row.stock = Math.min(64, (row.stock || 0) + amount);
     }
   }
 }
@@ -699,9 +1086,8 @@ function trainUnitLimit(match) {
 
 /**
  * Resolve PRODUCE_UNIT skill effects (Train): on each interval the host
- * Block spawns its unit beside itself, on the Block's own team, leashed
- * to the Block center (pivot) with radius = half the Block's SizeView
- * span — see leash handling in sim.js unit movement.
+ * Block spawns its unit beside itself, on the Block's own team. Plain
+ * spawn — no home/leash; the unit waits for Area orders or its own AI.
  */
 function tickBlockProduceSkills(match, block, dt) {
   if (!block || !block.alive || !Array.isArray(block.skills) || !block.skills.length) return;
@@ -730,25 +1116,19 @@ function tickBlockProduceSkills(match, block, dt) {
     if (remaining <= 0) continue;
     const cx = block.x + block.w / 2;
     const cy = block.y + block.h / 2;
-    const homeRadius = Math.max(block.w || 0, block.h || 0) / 2;
     const n = Math.min(amount, remaining);
-    // Produce may target a Vehicle record — spawn it as a Vehicle (no leash:
-    // vehicles are parked where produced, not walked back by the unit loop).
     const vehicleDef = producedVehicleDef(unitId);
     for (let k = 0; k < n; k++) {
       if (vehicleDef) {
         spawnProducedVehicle(match, block, unitId, vehicleDef, cx, cy);
         continue;
       }
+      // Plain spawn — no home/leash: the unit just stands where it was born
+      // and waits for Area orders (EnterArea) or its own AI to move it.
       spawnCraftedUnit(match, unitId, {
         team: block.team,
         x: cx,
         y: cy,
-        homeBlockId: block.id,
-        homeBlock: block,
-        homeX: cx,
-        homeY: cy,
-        homeRadius,
       });
     }
   }
@@ -773,8 +1153,18 @@ export function updateInteractPrompt(match) {
     const d = distToBlockAABB(player.x, player.y, b);
     if (d > pack.interactRadius) continue;
     if (b.isDoor) hint = `E: ${b.isOpen ? 'Close' : 'Open'} door`;
+    else if (
+      (player.team | 0) === (b.team | 0) &&
+      blockGenSkillId(match, b)
+    )
+      hint = `E: Open Gen (${blockGenStockTotal(match, b)})`;
     else if (b.isGen) hint = `E: Open Gen (${b.genStock || 0})`;
     else if (b.isDefeatCondition) hint = 'E: Open Base';
+    else if (
+      (player.team | 0) === (b.team | 0) &&
+      blockUpgradeSkill(match, b)
+    )
+      hint = 'E: Factory upgrade';
     else if (b.isFactory) hint = 'E: Factory upgrade';
   }
   const slot = getActiveSlot(match.inventory, match.activeHotbar);

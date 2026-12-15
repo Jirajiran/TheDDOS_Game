@@ -160,6 +160,20 @@ export const CLOSED_MODELS = Object.freeze({
     groupId: 'Vehicle_ArmorCar_Empty',
     artId: 'Vehicle_ArmorCar',
   }),
+  // Tank templates — same Vehicle_<Name>_<State> contract. SVG ships no
+  // _Empty group for these two; loaders fall back Empty → Driven.
+  'model.vehicle.mbt_70_1': Object.freeze({
+    id: 'model.vehicle.mbt_70_1',
+    file: getThemeAssetPath('ColdWar', 'Vehicle_Catalog.svg'),
+    groupId: 'Vehicle_MBT_70_Driven',
+    artId: 'Vehicle_MBT_70',
+  }),
+  'model.vehicle.t_54b_1': Object.freeze({
+    id: 'model.vehicle.t_54b_1',
+    file: getThemeAssetPath('ColdWar', 'Vehicle_Catalog.svg'),
+    groupId: 'Vehicle_T_54B_Driven',
+    artId: 'Vehicle_T_54B',
+  }),
 });
 
 /** Locked vehicle hull states in Theme Vehicle_Catalog.svg */
@@ -176,8 +190,8 @@ export const VEHICLE_ART_STATES = Object.freeze([
  * Legacy pack id Vehicle_ArmorCar_1 → Vehicle_ArmorCar (matches current SVG).
  */
 export function normalizeVehicleArtBase(artId) {
-  let base = String(artId || 'Vehicle_ArmorCar').trim();
-  if (!base) base = 'Vehicle_ArmorCar';
+  let base = String(artId || '').trim();
+  if (!base) return '';
   base = base.replace(/_(Empty|Driven|Mobility|Broken)$/i, '');
   if (/^Vehicle_ArmorCar_1$/i.test(base)) base = 'Vehicle_ArmorCar';
   return base;
@@ -208,6 +222,8 @@ export const BLOCK_ART_IDS = Object.freeze([
   'Block_Base',
   'Block_Turrent_1',
   'Block_Turrent_2',
+  // SVG id keeps the author's spelling (PortStaion).
+  'Block_PortStaion',
 ]);
 
 /** Turret gun art in ItemHold — Weapon records, linked from Block.weaponId. */
@@ -243,6 +259,150 @@ export const BULLET_ART_IDS = Object.freeze([
   'Bullet_Tracer_1',
   'Bullet_Tracer_2',
 ]);
+
+/**
+ * SVG-driven art discovery.
+ *
+ * A top-level group under the populated catalog wrapper counts as real art
+ * only when it carries the locked pair as DIRECT children:
+ *   - SizeView(_N|-N) + Art_1*  (world art: block / vehicle / weapon / bullet / shield)
+ *   - plate (Icon_Red* / Icon_Gray* / Icon_Skill* / Icon_Bule*) + Art_1*  (icons)
+ * Names containing "MockUp" are never registered. Everything below the pair
+ * (Collider*, Pivot_*, Grimmick*, Layer_*) is optional and inherited freely.
+ * Legacy hardcoded lists below stay as aliases/fallbacks so records written
+ * against old logical ids (Icon_Colt_1911, Vehicle_ArmorCar_1, …) still resolve.
+ */
+const _discovered = new Map(); // svgFile -> [groupId]
+const _discoveredKinds = new Map(); // groupId -> kind hint
+
+function _stripFlat(id) {
+  return String(id || '').replace(/(_FL)+$/i, '');
+}
+function _isMockupId(id) {
+  return /mockup/i.test(String(id || ''));
+}
+function _hasLockedPair(el) {
+  let sizeView = false;
+  let art1 = false;
+  let plate = false;
+  const kids = el.children || [];
+  for (let i = 0; i < kids.length; i++) {
+    const base = _stripFlat(kids[i].getAttribute('id') || '');
+    if (/^SizeView(_\d+)?$/i.test(base) || /^SizeView-\d+$/i.test(base)) sizeView = true;
+    else if (/^Art_1(_\d+)?$/i.test(base) || /^Art_1-\d+$/i.test(base)) art1 = true;
+    else if (/^Icon_(Red|Gray|Skill|Bule|Blue)/i.test(base)) plate = true;
+  }
+  return (sizeView && art1) || (plate && art1);
+}
+function _kindForDiscovered(file, groupId) {
+  const id = String(groupId || '');
+  if (/Catalog\.svg$/i.test(file) && /Block_Catalog/i.test(file)) return 'block';
+  if (/Vehicle_Catalog/i.test(file)) return 'vehicle';
+  if (/^Bullet_/i.test(id)) return 'bullet';
+  if (/^Item_shiled/i.test(id)) return 'shield';
+  if (/^Weapon_/i.test(id)) return 'weapon';
+  if (/^IconSkill_/i.test(id)) return 'skill-icon';
+  if (/^Icon/i.test(id)) return 'icon';
+  if (/^Asset_Top_/i.test(id)) return 'armor-top';
+  if (/^Asset_Arm_Vest_|^Asset_Arm_ROC_Vest_/i.test(id)) return 'armor-vest';
+  if (/^Asset_/i.test(id)) return 'asset';
+  return 'art';
+}
+
+/**
+ * Scan a parsed catalog SVG and register every real art group.
+ * @param {Document} doc parsed image/svg+xml document
+ * @param {string} svgFile e.g. 'Block_Catalog.svg'
+ * @returns {string[]} registered group ids (may be empty)
+ */
+export function discoverArtGroups(doc, svgFile) {
+  if (!doc || !svgFile) return [];
+  const found = [];
+  const rootGroups = doc.querySelectorAll('g[id]');
+  for (let i = 0; i < rootGroups.length; i++) {
+    const g = rootGroups[i];
+    const id = g.getAttribute('id') || '';
+    if (!id || /mockup/i.test(id)) continue;
+    const parent = g.parentNode;
+    if (!parent || parent === doc || (parent.tagName && parent.tagName.toLowerCase() === 'svg')) continue;
+    // Minimal group only: skip candidates nested inside another real art group.
+    let anc = parent;
+    let nested = false;
+    while (anc && anc !== doc) {
+      if (anc.getAttribute && anc.getAttribute('id') && _hasLockedPair(anc)) { nested = true; break; }
+      anc = anc.parentNode;
+    }
+    if (nested) continue;
+    if (!_hasLockedPair(g)) continue;
+    if (found.indexOf(id) < 0) found.push(id);
+  }
+  registerDiscoveredArt(svgFile, found);
+  return found;
+}
+
+export function registerDiscoveredArt(svgFile, ids) {
+  const file = String(svgFile || '');
+  if (!file || !Array.isArray(ids)) return;
+  const clean = [];
+  for (let i = 0; i < ids.length; i++) {
+    const id = String(ids[i] || '').trim();
+    if (!id || _isMockupId(id)) continue;
+    if (clean.indexOf(id) < 0) clean.push(id);
+    _discoveredKinds.set(id, _kindForDiscovered(file, id));
+  }
+  _discovered.set(file, clean);
+}
+
+export function listDiscoveredGroups(svgFile) {
+  return (_discovered.get(String(svgFile || '')) || []).slice();
+}
+export function listDiscoveredByKind(kind) {
+  const out = [];
+  for (const [id, k] of _discoveredKinds) {
+    if (k === kind) out.push(id);
+  }
+  return out;
+}
+export function discoveredKindOf(id) {
+  return _discoveredKinds.get(String(id || '')) || '';
+}
+
+/** Vehicle template bases found in SVG: Vehicle_<Name>_<State> → Vehicle_<Name>. */
+export function listDiscoveredVehicleBases() {
+  const out = [];
+  const ids = listDiscoveredByKind('vehicle');
+  for (let i = 0; i < ids.length; i++) {
+    const base = normalizeVehicleArtBase(ids[i]);
+    const stateSuffix = ids[i].slice(base.length);
+    if (stateSuffix && /^_(Empty|Driven|Mobility|Broken)$/i.test(stateSuffix) && out.indexOf(base) < 0) {
+      out.push(base);
+    }
+  }
+  return out;
+}
+
+/**
+ * Resolve a stored logical id to a real SVG group id.
+ * Exact hit first; then legacy aliases (Icon_* ↔ IconGun_*, Vehicle_ArmorCar_1).
+ */
+export function resolveDiscoveredGroupId(id) {
+  const raw = String(id || '').trim();
+  if (!raw || _isMockupId(raw)) return '';
+  if (_discoveredKinds.has(raw)) return raw;
+  const flat = _stripFlat(raw);
+  if (_discoveredKinds.has(flat)) return flat;
+  if (/^Icon_/i.test(raw)) {
+    const gun = 'IconGun_' + raw.slice(5);
+    if (_discoveredKinds.has(gun)) return gun;
+    const bare = raw.slice(5);
+    if (_discoveredKinds.has('Icon_Skill_' + bare)) return 'Icon_Skill_' + bare;
+  }
+  if (/^IconGun_/i.test(raw)) {
+    const logical = 'Icon_' + raw.slice(7);
+    if (_discoveredKinds.has(logical)) return logical;
+  }
+  return '';
+}
 
 export function getClosedModel(id) {
   if (!id) return null;
@@ -560,11 +720,31 @@ export function listWeaponShotFrameArtIds(weaponArtId) {
 }
 
 export function listShieldBasicArtIds() {
-  return ['Item_shiled_Basic_1', 'Item_shiled_Basic_2', 'Item_shiled_Basic_3'];
+  const out = ['Item_shiled_Basic_1', 'Item_shiled_Basic_2', 'Item_shiled_Basic_3'];
+  const found = listDiscoveredByKind('shield');
+  for (let i = 0; i < found.length; i++) {
+    if (out.indexOf(found[i]) < 0) out.push(found[i]);
+  }
+  return out;
 }
 
 export function listShieldEnergyArtIds() {
-  return ['Item_shiled_Enegy_on'];
+  const out = ['Item_shiled_Enegy_on'];
+  const found = listDiscoveredByKind('shield');
+  for (let i = 0; i < found.length; i++) {
+    if (/Enegy/i.test(found[i]) && out.indexOf(found[i]) < 0) out.push(found[i]);
+  }
+  return out;
+}
+
+/** Bullet_* groups: discovered first, legacy closed set as fallback/alias. */
+export function listBulletArtIds() {
+  const out = [];
+  const push = (v) => { if (v && out.indexOf(v) < 0) out.push(v); };
+  const found = listDiscoveredByKind('bullet');
+  for (let i = 0; i < found.length; i++) push(found[i]);
+  for (let i = 0; i < BULLET_ART_IDS.length; i++) push(BULLET_ART_IDS[i]);
+  return out;
 }
 
 /** Slot icons from Icon_Catalog.svg (separate from weapon/object artId). */
@@ -580,19 +760,65 @@ export const ICON_ART_IDS = Object.freeze([
   'Icon_Pyrotechnic_Collagen',
   'Icon_Rpg',
   'Icon_barret_50_cal',
+  // Skill art groups (Icon_Catalog.svg) — selectable as skill artId/iconId.
+  'IconSkill_Fist',
+  'IconSkill_Taunt_Roar',
+  'IconSkill_Speed_Boost',
+  'IconSkill_Shield_Overcharge',
+  'IconSkill_Self_Heal',
+  'IconSkill_Heal',
+  'IconSkill_Wire',
 ]);
 
 export function listIconArtIds() {
-  return ICON_ART_IDS.slice();
+  const out = ICON_ART_IDS.slice();
+  const found = listDiscoveredByKind('icon').concat(listDiscoveredByKind('skill-icon'));
+  for (let i = 0; i < found.length; i++) {
+    // Store the SVG id itself; legacy Icon_* pointers resolve via alias.
+    if (out.indexOf(found[i]) < 0) out.push(found[i]);
+  }
+  return out;
+}
+
+/** Vehicle template bases (Vehicle_<Name>) — one template, many pivots, one collider. */
+export function listVehicleArtBases() {
+  const out = [];
+  const push = (v) => { if (v && out.indexOf(v) < 0) out.push(v); };
+  const found = listDiscoveredVehicleBases();
+  for (let i = 0; i < found.length; i++) push(found[i]);
+  const ids = Object.keys(CLOSED_MODELS);
+  for (let i = 0; i < ids.length; i++) {
+    const m = CLOSED_MODELS[ids[i]];
+    if (ids[i].indexOf('model.vehicle.') === 0 && m.artId) push(m.artId);
+  }
+  return out;
 }
 
 /** Map vehicle art group → closed model id (single select drives both). */
 export function modelIdFromVehicleArt(artId) {
-  const id = String(artId || '');
-  if (/ArmorCar/i.test(id) || /^Vehicle_ArmorCar/i.test(id)) {
-    return 'model.vehicle.armor_car_1';
+  const base = normalizeVehicleArtBase(artId);
+  if (!base) return '';
+  const ids = Object.keys(CLOSED_MODELS);
+  for (let i = 0; i < ids.length; i++) {
+    const m = CLOSED_MODELS[ids[i]];
+    if (ids[i].indexOf('model.vehicle.') === 0 && m.artId === base) return ids[i];
+  }
+  // Discovered template without a hardcoded model row — derive the id from
+  // the base itself so new Vehicle_<Name> templates need no code edit.
+  if (listDiscoveredVehicleBases().indexOf(base) >= 0) {
+    return 'model.vehicle.' + base.replace(/^Vehicle_/i, '').toLowerCase().replace(/[^a-z0-9]+/g, '_');
   }
   return '';
+}
+
+/** Skill icon art (Icon_Catalog.svg IconSkill_* groups). */
+export function listSkillArtIds() {
+  const out = ICON_ART_IDS.filter((id) => /^IconSkill_/i.test(id));
+  const found = listDiscoveredByKind('skill-icon');
+  for (let i = 0; i < found.length; i++) {
+    if (out.indexOf(found[i]) < 0) out.push(found[i]);
+  }
+  return out;
 }
 
 /**
@@ -633,10 +859,20 @@ export function vehicleStateArtGroupId(artId, state) {
 export function artIdsForCategory(category, opts) {
   const o = opts || {};
   if (category === 'Vest' || category === 'Armor') {
-    return ARMOR_VEST_ART_IDS.slice();
+    const out = ARMOR_VEST_ART_IDS.slice();
+    const found = listDiscoveredByKind('armor-vest');
+    for (let i = 0; i < found.length; i++) {
+      if (out.indexOf(found[i]) < 0) out.push(found[i]);
+    }
+    return out;
   }
   if (category === 'Helmet') {
-    return ARMOR_TOP_ART_IDS.slice();
+    const out = ARMOR_TOP_ART_IDS.slice();
+    const found = listDiscoveredByKind('armor-top');
+    for (let i = 0; i < found.length; i++) {
+      if (out.indexOf(found[i]) < 0) out.push(found[i]);
+    }
+    return out;
   }
   if (
     category === 'Block' ||
@@ -646,9 +882,15 @@ export function artIdsForCategory(category, opts) {
     category === 'Base' ||
     category === 'Turret'
   ) {
-    return BLOCK_ART_IDS.slice();
+    const out = BLOCK_ART_IDS.slice();
+    const found = listDiscoveredGroups('Block_Catalog.svg');
+    for (let i = 0; i < found.length; i++) {
+      if (out.indexOf(found[i]) < 0) out.push(found[i]);
+    }
+    return out;
   }
-  if (category === 'Vehicle') return ['Vehicle_ArmorCar'];
+  if (category === 'Vehicle') return listVehicleArtBases();
+  if (category === 'Skill') return listSkillArtIds();
   if (category === 'Shield') return listShieldBasicArtIds();
   if (category === 'Shield Energy') return listShieldEnergyArtIds();
   if (category === 'Weapon') {
@@ -671,8 +913,8 @@ export function artFileForGroupId(groupId) {
   const id = String(groupId || '');
   const theme = ACTIVE_THEME || 'ColdWar';
   if (!id) return getThemeAssetPath(theme, 'Unit_Catalog.svg');
-  // Icon_* (incl. Icon_Red plate) → Icon_Catalog only — never Block/Unit fallback.
-  if (/^Icon_/i.test(id)) return getThemeAssetPath(theme, 'Icon_Catalog.svg');
+  // Icon_* (incl. Icon_Red plate) + IconSkill_* → Icon_Catalog only — never Block/Unit fallback.
+  if (/^Icon_?Skill_/i.test(id) || /^Icon_/i.test(id)) return getThemeAssetPath(theme, 'Icon_Catalog.svg');
   if (
     /^Default_skin|^Defalult_Skin|^Template_PlaceHold|^Asset_Top_|^Asset_Arm_Vest_|^Asset_Body_|^Asset_Eye_|^Asset_Arm_Default_|^Outfit_/i.test(
       id

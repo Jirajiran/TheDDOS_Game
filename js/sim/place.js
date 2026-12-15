@@ -57,7 +57,7 @@ function clampPriorityScore(raw) {
   return Math.max(1, Math.min(10, Math.round(n)));
 }
 
-/** Prefer def.artId; fall back to item sheet / known BlockArt groups. */
+/** Authored art only — never invent a Block_* group from kind/keywords. */
 export function resolvePlaceableArtId(blockDef, itemId) {
   if (blockDef && typeof blockDef.artId === 'string' && blockDef.artId.trim()) {
     return blockDef.artId.trim();
@@ -66,12 +66,6 @@ export function resolvePlaceableArtId(blockDef, itemId) {
   if (item && typeof item.artId === 'string' && item.artId.trim()) {
     return item.artId.trim();
   }
-  if (blockDef && blockDef.isDefeatCondition) return 'Block_Base';
-  if (blockDef && blockDef.isTurret) return 'Block_Turrent_1';
-  const tid = String((blockDef && blockDef.typeId) || itemId || '').toUpperCase();
-  if (tid.indexOf('WOOD') >= 0) return 'Block_Wood';
-  if (tid.indexOf('STONE') >= 0) return 'Block_Stone';
-  if (tid.indexOf('IRON') >= 0) return 'Block_Iron';
   return '';
 }
 

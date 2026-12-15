@@ -76,6 +76,7 @@ import {
   takeGenResources,
   collectFactoryWeapon,
   depositFactoryWeapon,
+  upgradeInfoFor,
   tryInteract,
   updateBlockSystems,
   updateFactory,
@@ -415,31 +416,35 @@ function applyFactoryTake(match, blockId, slotIndex, role) {
     noteFactory(match, ['Cannot insert', 'Factory is closed']);
     return;
   }
-  if (factory.factoryBusy) {
+  const info = upgradeInfoFor(match, factory);
+  if (info && info.busy) {
     noteFactory(match, [
       want === 'collect' ? 'Cannot take' : 'Cannot insert',
       'Factory is working',
     ]);
     return;
   }
-  if (want === 'collect' || (want === 'take' && factory.factoryWeaponId)) {
-    if (!factory.factoryWeaponId) {
+  if (want === 'collect' || (want === 'take' && info && info.weaponId)) {
+    if (!info || !info.weaponId) {
       noteFactory(match, ['Cannot take', 'Nothing to return']);
       return;
     }
-    const id = factory.factoryWeaponId;
+    const id = info.weaponId;
     const code = collectFactoryWeapon(match, factory);
     if (code === 'ok') noteFactory(match, ['Returned', id]);
     else if (code === 'full') noteFactory(match, ['Cannot take', 'Inventory full']);
     else noteFactory(match, ['Cannot take', 'Nothing to return']);
     return;
   }
-  if (factory.factoryWeaponId) {
-    noteFactory(match, ['Cannot insert', 'Take the finished gun first']);
+  if (info && info.weaponId) {
+    noteFactory(match, ['Cannot insert', 'Take the finished item first']);
     return;
   }
   const code = depositFactoryWeapon(match, factory, slotIndex);
-  if (code === 'ok') noteFactory(match, ['Accepted', factory._pendingResult || '']);
+  if (code === 'ok') {
+    const after = upgradeInfoFor(match, factory);
+    noteFactory(match, ['Accepted', (after && after.resultId) || '']);
+  }
   else if (code === 'no-recipe') noteFactory(match, ['Cannot insert', 'No upgrade recipe']);
   else if (code === 'not-weapon') noteFactory(match, ['Cannot insert', 'Not a weapon']);
   else noteFactory(match, ['Cannot insert', 'Factory is working']);
@@ -584,7 +589,7 @@ function applyActions(match, actions, mouseWorld, dt) {
         match.lastTakeResult = {
           kind: 'gen',
           blockId: a.blockId,
-          ...takeGenResources(match, a.blockId, a.amount),
+          ...takeGenResources(match, a.blockId, a.amount, undefined, a.itemId || undefined),
         };
       }
     } else if (a.type === ActionType.TAKE_BASE) {
@@ -648,34 +653,6 @@ function applyActions(match, actions, mouseWorld, dt) {
       u.vx = order.dx * u.speed * speedMult;
       u.vy = order.dy * u.speed * speedMult;
       continue;
-    }
-    // Train leash: units born from a Block stay near it (pivot radius =
-    // half the Block SizeView span). Outside the radius they walk home;
-    // area orders above still win. Home released when the Block dies.
-    if (u.homeRadius > 0 && u.homeBlockId != null) {
-      const hb = u._homeBlock || null;
-      if (!hb || !hb.alive) {
-        u.homeBlockId = null;
-        u.homeRadius = 0;
-        u._homeBlock = null;
-      } else {
-        const hx = u.homeX != null ? u.homeX : hb.x + hb.w / 2;
-        const hy = u.homeY != null ? u.homeY : hb.y + hb.h / 2;
-        const dxh = hx - u.x;
-        const dyh = hy - u.y;
-        const dh = Math.hypot(dxh, dyh);
-        if (dh > u.homeRadius) {
-          if (dh > 1) {
-            u.vx = (dxh / dh) * u.speed * speedMult;
-            u.vy = (dyh / dh) * u.speed * speedMult;
-          } else {
-            u.vx = 0;
-            u.vy = 0;
-          }
-          u.facingRad = Math.atan2(u.vy, u.vx);
-          continue;
-        }
-      }
     }
     if (intent) {
       u.vx = intent.dx * u.speed * speedMult;

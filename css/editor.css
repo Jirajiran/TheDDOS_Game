@@ -1584,6 +1584,84 @@ select {
   flex: 0 0 auto;
 }
 
+/* Loadout table rows: one aligned row per slot (# | Item | Qty | Wear | Held | ×). */
+.editor-loadout-table .editor-line.is-compact-row {
+  flex-wrap: nowrap;
+  align-items: center;
+  width: 100%;
+}
+
+.editor-loadout-table .editor-loadout-num {
+  flex: 0 0 1.6rem;
+  text-align: center;
+  color: var(--editor-dim, #8a8f98);
+  font-size: 12px;
+}
+
+.editor-loadout-table .editor-loadout-nowear {
+  color: var(--editor-dim, #8a8f98);
+  line-height: 1;
+}
+
+.editor-loadout-table label.is-loadout-item {
+  flex: 1 1 auto;
+  min-width: 150px;
+  max-width: 220px;
+}
+
+.editor-loadout-table label.is-short input[type='number'],
+.editor-loadout-table input.editor-loadout-qty {
+  width: 56px;
+  min-width: 56px;
+  max-width: 56px;
+}
+
+/* Forces matrix (inline in Rules → Player): checkbox cells centered. */
+.editor-force-matrix td input[type='checkbox'] {
+  width: auto;
+  margin: 0 auto;
+  display: block;
+}
+
+.editor-force-matrix td:first-child input[type='text'] {
+  width: 100%;
+  min-width: 7rem;
+}
+
+.editor-line.is-head.is-compact-head span.is-numhead {
+  flex: 0 0 4.4rem;
+  text-align: center;
+}
+
+/* Skill effect tables: head and rows share full width + column flex bases.
+   The settings-pane `display: contents` rule above would dissolve the row
+   divs into the pane's flow — force them back to flex rows. */
+.editor-work[data-mode='objects'] .editor-settings > .editor-skill-head,
+.editor-work[data-mode='rules'] .editor-settings > .editor-skill-head,
+.editor-work[data-mode='objects'] .editor-settings > .editor-skill-row,
+.editor-work[data-mode='rules'] .editor-settings > .editor-skill-row,
+.editor-work[data-mode='objects'] .editor-settings > .editor-team-row,
+.editor-work[data-mode='rules'] .editor-settings > .editor-team-row {
+  display: flex;
+  flex: 1 0 100%;
+  width: 100%;
+}
+
+.editor-skill-head,
+.editor-skill-row {
+  width: 100%;
+}
+
+.editor-skill-head span.is-skillwide {
+  flex: 1 1 0;
+  min-width: 6.5rem;
+}
+
+.editor-line.is-head.is-compact-head span.is-loadout-num {
+  flex: 0 0 1.6rem;
+  text-align: center;
+}
+
 .editor-list-grid .editor-btn-danger,
 .editor-list-grid .editor-drops-remove {
   flex: 0 0 auto;
@@ -2587,6 +2665,32 @@ image.map-art-pool {
   white-space: nowrap;
 }
 
+/* Quiet fields inside compact table rows: no caption, sized like is-short. */
+.editor-line label.editor-field.is-quiet {
+  flex: 1 1 0;
+  min-width: 0;
+  width: auto;
+}
+
+.editor-line label.editor-field.is-quiet.is-wide {
+  flex: 1 1 0;
+  min-width: 6.5rem;
+}
+
+.editor-line label.editor-field.is-quiet.is-num {
+  flex: 0 0 4.4rem;
+  min-width: 4.4rem;
+}
+
+.editor-line label.editor-field.is-quiet input[type='number'] {
+  width: 100%;
+  max-width: 4.4rem;
+}
+
+.editor-line.is-compact-row .editor-btn-danger {
+  flex: 0 0 auto;
+}
+
 .editor-line label.is-short input[type='number'] {
   width: 4.4rem;
 }
@@ -2728,8 +2832,12 @@ button.editor-btn-danger.is-remove-text {
   font-size: 12px;
 }
 
+.editor-line.is-head.is-compact-head {
+  width: 100%;
+}
+
 .editor-line.is-head.is-compact-head span.is-grow {
-  flex: 1 1 0;
+  flex: 1 1 8rem;
   min-width: 0;
 }
 
@@ -4875,3 +4983,29 @@ button.tool-picker-item.is-selected {
   max-width: 140px;
 }
 
+
+/* Skill/Team table rows must stay flex rows inside the settings pane even
+   though direct .editor-line children there get display:contents. */
+.editor-work .editor-settings > .editor-line.editor-skill-head,
+.editor-work .editor-settings > .editor-line.editor-skill-row,
+.editor-work .editor-settings > .editor-line.editor-team-row {
+  display: flex;
+  flex: 1 0 100%;
+  width: 100%;
+}
+
+/* Loadout table: Item column must grow to the head width (rows were capped
+   by the old chip-layout max-width, so Qty/Wear/Held sat left of the head). */
+.editor-loadout-table label.is-loadout-item {
+  flex: 1 1 0;
+  min-width: 0;
+  max-width: none;
+}
+.editor-loadout-table label.is-loadout-item .editor-catalog-picker,
+.editor-loadout-table label.is-loadout-item .tool-picker {
+  width: 100%;
+  max-width: none;
+}
+.editor-loadout-table label.is-loadout-item .tool-picker-btn {
+  width: 100%;
+}

@@ -39,6 +39,7 @@ import {
   getShieldWearSlotIconHref,
 } from '../../view/unitVisual.js';
 import { armorSlotOf } from '../../assets/closedCatalog.js';
+import { upgradeInfoFor } from '../../sim/block.js';
 
 export function installPlayPanels(api) {
   api.firstTspan = function firstTspan(el) {
@@ -606,14 +607,15 @@ export function installPlayPanels(api) {
       icon.setAttribute('pointer-events', 'none');
     }
     if (ready && resultId) {
+      const icon = upgradeIconFor(resultId);
       api.ensureIconOverlay(
         btn,
         null,
         true,
         36,
         false,
-        getWeaponIconHref(resultId),
-        getWeaponIconLayout(resultId)
+        icon.href,
+        icon.layout
       );
     } else {
       api.ensureIconOverlay(btn, null, false);
@@ -630,6 +632,20 @@ export function installPlayPanels(api) {
     if (num) api.setCountOnHost(num, 0, false);
   };
 
+  // Icon for whatever item is deposited/done — the item's own catalog icon
+  // first (def.iconId), then the shared icon:<id> lookup (weapons land here).
+  // No icon anywhere = null href and the slot keeps its empty pad (no fallback art invented).
+  function upgradeIconFor(itemId) {
+    if (!itemId) return { href: null, layout: null };
+    const def = getItemDef(itemId);
+    const iconId = def && def.iconId ? def.iconId : null;
+    const href =
+      getWeaponIconHref(itemId, iconId) || getWeaponIconHref(itemId);
+    const layout =
+      getWeaponIconLayout(itemId, iconId) || getWeaponIconLayout(itemId);
+    return { href, layout };
+  }
+
   function paintUpgradeSlot(id, weaponId) {
     const el = api.$(id);
     if (!el) return;
@@ -639,14 +655,15 @@ export function installPlayPanels(api) {
       api.ensureIconOverlay(el, EMPTY_SLOT_PAD, true, SLOT_ICON, true);
       return;
     }
+    const icon = upgradeIconFor(weaponId);
     api.ensureIconOverlay(
       el,
       '#6a7a8a',
       true,
       SLOT_ICON,
       false,
-      getWeaponIconHref(weaponId),
-      getWeaponIconLayout(weaponId)
+      icon.href,
+      icon.layout
     );
   }
 
@@ -666,25 +683,30 @@ export function installPlayPanels(api) {
       api.setUpgradeOpen(false);
       return;
     }
-    const busy = !!factory.factoryBusy;
-    const ready = !busy && !!factory.factoryWeaponId;
-    const dur = factory.factoryDuration || 0;
-    const t = ready ? 1 : dur > 0 ? 1 - Math.max(0, factory.factoryTimer) / dur : 0;
+    // One truth for both machine kinds: skill-owned state (_upgradeBySkill)
+    // and legacy isFactory fields, normalized by upgradeInfoFor. Reading the
+    // legacy fields directly here left skill machines showing no progress.
+    const info = upgradeInfoFor(match, factory);
+    const busy = !!(info && info.busy);
+    const ready = !busy && !!(info && info.weaponId);
+    const dur = (info && info.duration) || 0;
+    const timer = info ? Math.max(0, Number(info.timer) || 0) : 0;
+    const t = ready ? 1 : dur > 0 ? 1 - timer / dur : 0;
     api.prepareUpgradeArt();
     api.paintUpgradeBar(t);
     const mode = ready ? 'return' : busy ? 'busy' : 'deposit';
-    api.paintUpgradeButton(mode, ready ? factory.factoryWeaponId : null);
+    api.paintUpgradeButton(mode, ready ? info.weaponId : null);
     paintUpgradeSlot(
       'Slot_CurrentWeapon',
-      busy ? factory.factorySourceId || factory._pendingResult : null
+      busy ? (info.sourceId || info.resultId) : null
     );
-    paintUpgradeSlot('Slot_Done_Upgrate', ready ? factory.factoryWeaponId : null);
+    paintUpgradeSlot('Slot_Done_Upgrate', ready ? info.weaponId : null);
     const label = api.$('HpUpgrate');
     if (label) {
       const line = ready
         ? 'Ready'
         : busy
-          ? `${Math.max(0, Math.ceil(factory.factoryTimer))}s`
+          ? `${Math.max(0, Math.ceil(timer))}s`
           : 'Upgrade';
       api.setTspans(label, [line]);
       api.applyTextColumn(label, 'middle');
@@ -693,9 +715,9 @@ export function installPlayPanels(api) {
     if (name) {
       api.setTspans(name, [
         ready
-          ? factory.factoryWeaponId || ''
+          ? info.weaponId || ''
           : busy
-            ? factory._pendingResult || ''
+            ? info.resultId || info.sourceId || ''
             : 'Upgrade',
       ]);
       api.applyTextColumn(name, 'middle');
@@ -1046,7 +1068,7 @@ export function installPlayPanels(api) {
     }
   
     api.syncHpFill(hud.playerHp, hud.playerMaxHp, hud.dt || 0.016);
-    api.syncDay(hud.simTimeSec || 0, !!hud.enemiesPresent);
+    api.syncDay(hud.simTimeSec || 0, !!hud.enemiesPresent, hud.dayConfig || null);
     api.state.wornArmorTopSlot =
       hud.wornArmorTopSlot != null ? hud.wornArmorTopSlot : -1;
     api.state.wornArmorVestSlot =
@@ -1155,12 +1177,12 @@ export function installPlayPanels(api) {
     api.state.dayBarsReady = true;
   }
   
-  api.syncDay = function syncDay(simTimeSec, enemiesPresent) {
+  api.syncDay = function syncDay(simTimeSec, enemiesPresent, day) {
     const timeEl = api.$('NumberTime');
     if (timeEl) {
       const sp = api.firstTspan(timeEl);
       if (sp) {
-        sp.textContent = formatClockFromSim(simTimeSec);
+        sp.textContent = formatClockFromSim(simTimeSec, day);
         sp.setAttribute('fill', enemiesPresent ? 'rgb(255, 0, 0)' : '#FFFFFF');
       }
     }
@@ -1169,7 +1191,7 @@ export function installPlayPanels(api) {
     const night = api.$('Load_Day_Night');
     if (!morning || !night) return;
   
-    const { isMorning, progress } = getDayBarPhase(simTimeSec);
+    const { isMorning, progress } = getDayBarPhase(simTimeSec, day);
     const fillW = Math.max(0, Math.min(1, progress)) * LOAD_DAY_W;
   
     api.setVisible(morning, isMorning);
