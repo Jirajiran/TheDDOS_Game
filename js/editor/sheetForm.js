@@ -1072,15 +1072,26 @@ function renderSkillForm(body, record, ctx) {
     if (ctx.touch) ctx.touch(false);
   }));
   appendDivider(body);
-  appendSectionTitle(body, 'Timing & Range');
-  renderRecord(body, record, record, Object.assign({}, ctx, {
-    only: ['cooldownSec', 'castTimeSec', 'castRangeBlocks', 'effectRadiusBlocks'],
-  }));
-  const unitNote = document.createElement('p');
-  unitNote.className = 'editor-note';
-  unitNote.textContent = 'Ranges in blocks (1 block = ' + BLOCK_SIZE + 'px). Timing in seconds.';
-  body.appendChild(unitNote);
-  appendDivider(body);
+  // Timing & Range fields only drive cast-style unit skills. Work skills
+  // (Generate/Produce/Upgrade) tick from their own rows/effect intervals and
+  // never read castTimeSec/cooldownSec/castRangeBlocks/effectRadiusBlocks —
+  // showing them only invites editing numbers nothing uses. Stored values
+  // stay untouched; this only changes what the form renders.
+  const isWorkSkill =
+    record.effectType === 'Generate' ||
+    record.effectType === 'Produce' ||
+    record.effectType === 'Upgrade';
+  if (!isWorkSkill) {
+    appendSectionTitle(body, 'Timing & Range');
+    renderRecord(body, record, record, Object.assign({}, ctx, {
+      only: ['cooldownSec', 'castTimeSec', 'castRangeBlocks', 'effectRadiusBlocks'],
+    }));
+    const unitNote = document.createElement('p');
+    unitNote.className = 'editor-note';
+    unitNote.textContent = 'Ranges in blocks (1 block = ' + BLOCK_SIZE + 'px). Timing in seconds.';
+    body.appendChild(unitNote);
+    appendDivider(body);
+  }
   appendSectionTitle(body, 'Effect');
   // Locked: derived from effect.type (chosen at creation via Draft Effect).
   body.appendChild(lockedField('Effect Type', record.effectType || 'Damage'));

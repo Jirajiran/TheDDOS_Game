@@ -293,10 +293,30 @@ async function collectGroupArt(sourceDoc, defs, groupId) {
   return out;
 }
 
-export function preloadBlockArt() {
+/**
+ * Lazy bake (Segment Q): fetching/parsing the catalog SVG is cheap and
+ * always needed; rasterizing every group to bitmaps is the RAM-expensive
+ * part. Split the two: `loadBlockDoc` fetches + parses once, per-group
+ * rasters happen in `bakeBlockGroup` — eagerly for the groups a match
+ * declares (manifest warm, see preloadBlockArt(ids)) or on first draw
+ * (drawBlockHull miss → ensureBlockArt). Unknown ids resolve to null and
+ * are remembered in _missing so repeated draws never re-bake.
+ */
+let _doc = null;
+let _defsNode = null;
+const _pendingBake = new Map();
+const _missing = new Set();
+
+/** Fetch + parse the catalog only (no bitmaps) — cheap, always safe to kick early. */
+export function loadBlockCatalog() {
+  return loadBlockDoc();
+}
+
+function loadBlockDoc() {
   if (_load) return _load;
   _load = (async () => {
     _anchors.clear();
+    _missing.clear();
     let text = '';
     try {
       const res = await fetch(blockSvgUrl());
@@ -312,23 +332,67 @@ export function preloadBlockArt() {
     const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
     if (doc.querySelector('parsererror')) return;
     const defs = doc.querySelector('defs');
-    const defsNode = defs
+    _defsNode = defs
       ? defs.cloneNode(true)
       : document.createElementNS(SVG_NS, 'defs');
+    _doc = doc;
     // SVG-driven: every SizeView+Art_1 group in Block_Catalog, plus legacy ids.
     discoverArtGroups(doc, 'Block_Catalog.svg');
-    const ids = BLOCK_ART_IDS.slice();
-    const found = listDiscoveredGroups('Block_Catalog.svg');
-    for (let i = 0; i < found.length; i++) {
-      if (ids.indexOf(found[i]) < 0) ids.push(found[i]);
-    }
-    for (let i = 0; i < ids.length; i++) {
-      const id = ids[i];
-      const art = await collectGroupArt(doc, defsNode, id);
-      if (art) _anchors.set(id, art);
-    }
   })();
   return _load;
+}
+
+function allBlockGroupIds() {
+  const ids = BLOCK_ART_IDS.slice();
+  const found = listDiscoveredGroups('Block_Catalog.svg');
+  for (let i = 0; i < found.length; i++) {
+    if (ids.indexOf(found[i]) < 0) ids.push(found[i]);
+  }
+  return ids;
+}
+
+/** Bake one group now (idempotent). Returns the cached art or null. */
+export async function bakeBlockGroup(artId) {
+  if (!artId) return null;
+  if (_anchors.has(artId)) return _anchors.get(artId);
+  if (_missing.has(artId)) return null;
+  if (_pendingBake.has(artId)) return _pendingBake.get(artId);
+  const p = (async () => {
+    await loadBlockDoc();
+    if (!_doc || !_defsNode) return null;
+    if (_anchors.has(artId)) return _anchors.get(artId);
+    const art = await collectGroupArt(_doc, _defsNode, artId);
+    if (art) _anchors.set(artId, art);
+    else _missing.add(artId);
+    return art || null;
+  })().finally(() => _pendingBake.delete(artId));
+  _pendingBake.set(artId, p);
+  return p;
+}
+
+/** Fire-and-forget on-demand bake (draw-time fallback). */
+export function ensureBlockArt(artId) {
+  if (!artId || _anchors.has(artId) || _missing.has(artId) || _pendingBake.has(artId)) return;
+  bakeBlockGroup(artId).catch(() => {});
+}
+
+/**
+ * Load the catalog and bake at load time:
+ *  - manifestArtIds given (match load): warm ONLY those groups.
+ *  - omitted (editor/menu browsing): bake every discovered group, as before.
+ */
+export function preloadBlockArt(manifestArtIds) {
+  return (async () => {
+    await loadBlockDoc();
+    if (!_doc) return;
+    // Array (even empty) = exact warm set; only undefined means bake-all.
+    const ids = Array.isArray(manifestArtIds)
+      ? manifestArtIds.slice()
+      : allBlockGroupIds();
+    for (let i = 0; i < ids.length; i++) {
+      await bakeBlockGroup(ids[i]);
+    }
+  })();
 }
 
 export function getBlockTurretAnchors(artId) {
@@ -347,6 +411,10 @@ export function getBlockHullArt(artId) {
  */
 export function drawBlockHull(ctx, artId, x, y, w, h, opts) {
   const art = getBlockHullArt(artId);
+  // Lazy fallback: group not warmed by the match manifest (Craft/Upgrade
+  // created it mid-game) — kick the bake, caller draws pool/color fallback
+  // this frame and real art next frame.
+  if (!art) ensureBlockArt(artId);
   if (!art || !art.img || !art.layout || !(art.layout.w > 0)) return false;
   const sizeBox = art.sizeBox;
   const boxW = sizeBox && sizeBox.w > 0 ? sizeBox.w : art.layout.w;
@@ -378,6 +446,8 @@ export function drawBlockHull(ctx, artId, x, y, w, h, opts) {
     opts && typeof opts.lightAlpha === 'number' ? opts.lightAlpha : 1;
   const drawSide = (side, mode, dx, dy) => {
     if (!side || !side.img || !side.layout) return;
+    // Alpha 0 light = invisible by day; skip the hard-light composite entirely.
+    if (mode === 'hard-light' && !(lightAlpha > 0)) return;
     if (mode === 'hard-light') {
       ctx.globalCompositeOperation = 'hard-light';
       if (lightAlpha >= 0 && lightAlpha < 1) ctx.globalAlpha = lightAlpha;

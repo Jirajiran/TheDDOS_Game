@@ -18,7 +18,7 @@ import {
   applyEffectiveArchetypeToUnit,
   resolveEffectiveArchetype,
 } from '../ai/archetypes.js';
-import { claimAreaOrder } from './areaOrders.js';
+import { claimAreaOrder, areaOrderGoal, steerAreaOrder } from './areaOrders.js';
 import { playerTeamId } from '../defs/teams.js';
 import {
   advanceUnitAlongChain,
@@ -465,6 +465,19 @@ export function spawnCraftedUnit(match, unitId, opts = {}) {
   u.inventory = null;
   u.activeHotbar = orders.currentSlot || 0;
   u.areaOrder = null;
+  // Born clean: no tactical group and no vehicle seat from the recycled slot
+  // (deactivateUnit clears these too — set here so the spawn reads complete
+  // on its own). Same bot as wave spawns: no group of its own; a claimed
+  // Area order (below) is just its first pathGoal into the shared pipeline.
+  u.groupId = -1;
+  u.pivotIndex = 0;
+  u.pathGoalX = 0;
+  u.pathGoalY = 0;
+  u.vehicleId = null;
+  u.hiddenInVehicle = false;
+  u.vehicleTween = null;
+  u._effectiveArchetype = null;
+  u.fromEditorMap = false;
   u._burstTimer = 0;
   u._flankTimer = 0;
   u._archetypePhaseKey = null;
@@ -474,7 +487,7 @@ export function spawnCraftedUnit(match, unitId, opts = {}) {
     ensureUnitSkills(u);
   }
   u.weaponId = weaponId;
-  claimAreaOrder(u);
+  claimAreaOrder(u, match);
   if (match.world) clampUnitInWorld(u, match.world);
   registerSenseUnit(match, u);
   return u;
@@ -553,34 +566,66 @@ export function separateUnits(match) {
     0.65,
     GAME_PACK.unitPushSeparation != null ? GAME_PACK.unitPushSeparation : 0.4
   );
-  for (let pass = 0; pass < 5; pass++) {
-    for (let i = 0; i < active.length; i++) {
-      for (let j = i + 1; j < active.length; j++) {
-        const a = active[i];
-        const b = active[j];
-        let dx = b.x - a.x;
-        let dy = b.y - a.y;
-        const minDist = a.radius + b.radius + 4;
-        let dist = Math.hypot(dx, dy);
-        if (dist < 1e-6) {
-          const nudge = minDist * 0.5;
-          const side = a.id < b.id ? -1 : 1;
-          a.x -= nudge * 0.5 * side;
-          b.x += nudge * 0.5 * side;
-          dx = b.x - a.x;
-          dy = b.y - a.y;
-          dist = Math.hypot(dx, dy) || 1e-6;
-        }
-        if (dist >= minDist) continue;
-        const overlap = (minDist - dist) * soft;
-        const nx = dx / dist;
-        const ny = dy / dist;
-        a.x -= nx * overlap * 0.5;
-        a.y -= ny * overlap * 0.5;
-        b.x += nx * overlap * 0.5;
-        b.y += ny * overlap * 0.5;
-      }
+  // Spatial grid: cell >= the largest pair minDist, so any overlapping pair
+  // sits in the same or an adjacent cell. Rebuilt every pass (pushes move
+  // units); each unit is tested only against neighbours already in the grid
+  // — same pushes as the old O(n²) loop, without the far pairs.
+  let maxR = 0;
+  for (let i = 0; i < active.length; i++) {
+    if (active[i].radius > maxR) maxR = active[i].radius;
+  }
+  const cell = Math.max(8, maxR * 2 + 4);
+  // Returns true when the pair needed a push.
+  const pushPair = (a, b) => {
+    let dx = b.x - a.x;
+    let dy = b.y - a.y;
+    const minDist = a.radius + b.radius + 4;
+    // Cheap reject: if either axis alone exceeds minDist the pair cannot
+    // overlap — skip the hypot entirely (most pairs on a big map).
+    if (dx > minDist || dx < -minDist || dy > minDist || dy < -minDist) return false;
+    let dist = Math.hypot(dx, dy);
+    if (dist < 1e-6) {
+      const nudge = minDist * 0.5;
+      const side = a.id < b.id ? -1 : 1;
+      a.x -= nudge * 0.5 * side;
+      b.x += nudge * 0.5 * side;
+      dx = b.x - a.x;
+      dy = b.y - a.y;
+      dist = Math.hypot(dx, dy) || 1e-6;
     }
+    if (dist >= minDist) return false;
+    const overlap = (minDist - dist) * soft;
+    const nx = dx / dist;
+    const ny = dy / dist;
+    a.x -= nx * overlap * 0.5;
+    a.y -= ny * overlap * 0.5;
+    b.x += nx * overlap * 0.5;
+    b.y += ny * overlap * 0.5;
+    return true;
+  };
+  for (let pass = 0; pass < 5; pass++) {
+    let moved = false;
+    const grid = new Map();
+    for (let i = 0; i < active.length; i++) {
+      const u = active[i];
+      const cx = Math.floor(u.x / cell);
+      const cy = Math.floor(u.y / cell);
+      for (let gy = cy - 1; gy <= cy + 1; gy++) {
+        for (let gx = cx - 1; gx <= cx + 1; gx++) {
+          const bucket = grid.get(gx + ':' + gy);
+          if (!bucket) continue;
+          for (let k = 0; k < bucket.length; k++) {
+            if (pushPair(bucket[k], u)) moved = true;
+          }
+        }
+      }
+      const key = cx + ':' + cy;
+      const own = grid.get(key);
+      if (own) own.push(u);
+      else grid.set(key, [u]);
+    }
+    // No pair needed a push this pass — further passes would be no-ops.
+    if (!moved) break;
   }
   const getter = (id) => getBlock(match, id);
   for (let i = 0; i < active.length; i++) {
@@ -764,6 +809,8 @@ export function decideEnemyActions(match, dt) {
   }
 
   const units = match.pools.units;
+  // Once per step (was: inside pickStickyCombatTarget, i.e. once per enemy).
+  recountTurretAttackers(match);
   const centroids = teamCentroidMap(units);
 
   for (let i = 0; i < units.length; i++) {
@@ -785,7 +832,16 @@ export function decideEnemyActions(match, dt) {
     let pathGoal = null;
     let marchBlock = null;
     let holdGoal = false;
-    if (hostileBase && match.baseChunk) {
+    // One bot, one pipeline: a claimed EnterArea order (from an Editor Area
+    // or a pack Area) is just the first pathGoal source — same stage runners
+    // (approach walk → engage aim/fire) handle it as any other goal. Block
+    // spawns claim here too, so Produce/Craft/wave units behave identically.
+    // steerAreaOrder clears the order on arrival; until then the goal feeds.
+    claimAreaOrder(e, match);
+    steerAreaOrder(e);
+    pathGoal = areaOrderGoal(e);
+    if (pathGoal) holdGoal = true;
+    if (!pathGoal && hostileBase && match.baseChunk) {
       const march = marchIntoBaseChunk(match, e);
       if (march) {
         pathGoal = march.goal;
@@ -1109,7 +1165,50 @@ export function recountTurretAttackers(match) {
 
 export function pickStickyCombatTarget(match, e, player, bx, by, pack, dt) {
   e.combatLockTimer = Math.max(0, (e.combatLockTimer || 0) - dt);
-  recountTurretAttackers(match);
+
+  // Quick Win: If we already have a valid sticky target from last step and
+  // combatLockTimer is still active, verify it's still in range and alive
+  // with a cheap check — if so, return it without rebuilding the full
+  // candidates array and sense query each step.
+  if (e.combatTargetKind && e.combatTargetId >= 0 && e.combatLockTimer > 0) {
+    const checkSense = getSenseRadiusPx(e) || pack.enemyEngageRadius;
+    if (e.combatTargetKind === 'block') {
+      const blk = getBlock(match, e.combatTargetId);
+      if (blk && blk.alive) {
+        const dx = blk.x + blk.w / 2 - e.x;
+        const dy = blk.y + blk.h / 2 - e.y;
+        if (Math.hypot(dx, dy) <= checkSense * 1.3) {
+          return {
+            kind: e.combatTargetKind,
+            id: e.combatTargetId,
+            targetKind: e.combatTargetEnum,
+            dist: Math.hypot(dx, dy),
+            block: blk,
+            score: 0,
+          };
+        }
+      }
+    } else if (e.combatTargetKind === 'base') {
+      if (match.base && match.base.alive) {
+        const dx = match.base.x - e.x;
+        const dy = match.base.y - e.y;
+        if (Math.hypot(dx, dy) <= checkSense * 1.3) {
+          return {
+            kind: e.combatTargetKind,
+            id: e.combatTargetId,
+            targetKind: e.combatTargetEnum,
+            dist: Math.hypot(dx, dy),
+            block: match.base,
+            score: 0,
+          };
+        }
+      }
+    }
+    // For 'unit' kind or if the cheap check failed, fall through to normal flow.
+  }
+
+  // NOTE: recountTurretAttackers is hoisted to decideEnemyActions (once per
+  // step) — calling it here multiplied an O(blocks+units) scan by every enemy.
   const candidates = [];
   const aggro = !!e.aggroChase;
   const sense = getSenseRadiusPx(e) || pack.enemyEngageRadius;

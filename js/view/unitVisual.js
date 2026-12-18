@@ -523,7 +523,9 @@ async function ensureLayerImage(skinGroupId, kind) {
         anchorX: RASTER_PX / 2,
         anchorY: RASTER_PX / 2,
         pixelArt: true,
-        dataUrl: img.src,
+        // img is already decoded; the Image element retains its src string,
+        // so duplicating it into dataUrl only burns RAM (see artPool).
+        dataUrl: '',
         image: img,
       });
     }
@@ -662,7 +664,9 @@ async function ensureArmImage(skinGroupId, which) {
         anchorX: ARM_RASTER_PX / 2,
         anchorY: ARM_RASTER_PX / 2,
         pixelArt: true,
-        dataUrl: img.src,
+        // img is already decoded; the Image element retains its src string,
+        // so duplicating it into dataUrl only burns RAM (see artPool).
+        dataUrl: '',
         image: img,
       });
     }
@@ -934,10 +938,18 @@ export async function ensureIdleComposite(skinGroupId) {
  * Arm pose matrices stay from SVG parse — only bitmaps are pooled.
  * @param {(label: string, done: number, total: number) => void} [onProgress]
  */
-export async function buildGameplayLayerArtPool(onProgress) {
+export async function buildGameplayLayerArtPool(onProgress, manifestSkins) {
   if (!_svgText) return getGameplayArtPool();
   const pool = getGameplayArtPool() || setGameplayArtPool(new Map());
-  const skins = listClosedModelGroupIds();
+  // Lazy bake: when the caller supplies the skins this match actually uses
+  // (from bakeManifest), warm ONLY those. Every other skin bakes on first
+  // draw via ensureSkinCaches — the bitmap cache stays pay-per-use instead
+  // of prepaying the whole catalog at match load. No manifest = legacy
+  // bake-everything (menu/editor catalog browsing still needs every skin).
+  const skins =
+    manifestSkins && manifestSkins.length
+      ? manifestSkins.slice()
+      : listClosedModelGroupIds();
   const kinds = ['body', 'assetBottom', 'assetTop'];
   const vestIds = ARMOR_VEST_ART_IDS.slice();
   const topIds = ARMOR_TOP_ART_IDS.slice();
@@ -984,7 +996,7 @@ export async function buildGameplayLayerArtPool(onProgress) {
   return pool;
 }
 
-export async function initUnitVisualFromSvgText(svgText, onProgress) {
+export async function initUnitVisualFromSvgText(svgText, onProgress, manifestSkins) {
   _svgText = String(svgText || '');
   _itemHoldText = '';
   _itemHoldDefsHtml = '';
@@ -1002,7 +1014,7 @@ export async function initUnitVisualFromSvgText(svgText, onProgress) {
   _defsHtml = defs ? defs.innerHTML : '';
   loadArmPoses(doc);
 
-  await buildGameplayLayerArtPool(onProgress);
+  await buildGameplayLayerArtPool(onProgress, manifestSkins);
 
   _ready = true;
   return true;
@@ -1041,11 +1053,22 @@ function heldWeaponId(unit, match) {
     unit.role === 'player' && match ? match.inventory : unit.inventory;
   const hotbar =
     unit.role === 'player' && match ? match.activeHotbar : unit.activeHotbar;
+
+  // Quick Win 2: Cache the resolved weapon id to avoid repeated inventory
+  // lookups every visual tick (30 Hz). Key off activeHotbar (player) or
+  // weaponId (AI units) which only change when the player actually switches.
+  const cacheKey = unit.role === 'player' ? `hb:${hotbar}` : `wp:${unit.weaponId || 'none'}`;
+  if (unit._heldWeaponCacheKey === cacheKey && unit._heldWeaponCacheId) {
+    return unit._heldWeaponCacheId;
+  }
+
   const held = resolveHeldVisual(unit, {
     inventory: inv,
     activeHotbar: hotbar,
   });
   if (!held || held.kind !== 'weapon') return null;
+  unit._heldWeaponCacheKey = cacheKey;
+  unit._heldWeaponCacheId = held.id;
   return held.id;
 }
 
@@ -1229,9 +1252,12 @@ export function tickAllUnitVisuals(match, dt) {
   }
 }
 
-function easeOutCubic(t) {
+function easeInOutSine(t) {
+  // Pose tweens run on the 30Hz sim tick; a curve that jumps ~55% on the
+  // first tick (easeOutCubic) reads as a snap/jerk, worst on the 0.12s shot
+  // pose. Sine ease starts and ends gently so the arm swings smoothly.
   const x = Math.max(0, Math.min(1, t));
-  return 1 - Math.pow(1 - x, 3);
+  return 0.5 - 0.5 * Math.cos(x * Math.PI);
 }
 
 function currentArmPose(unit) {
@@ -1242,7 +1268,7 @@ function currentArmPose(unit) {
     return to;
   }
   const from = getPose(unit.visualActionPrev);
-  const t = easeOutCubic(elapsed / dur);
+  const t = easeInOutSine(elapsed / dur);
   return {
     arm1: matLerp(from.arm1, to.arm1, t),
     arm2: matLerp(from.arm2, to.arm2, t),
@@ -1442,6 +1468,35 @@ export function drawUnitSprite(ctx, unit, zoom) {
 }
 
 /**
+ * Measure a slot SVG element's real frame box in the SVG's user space.
+ * Same idea as panels.js slotFrameBox: clone the slot's terminal frame
+ * edges (rect/circle/ellipse, excluding text/defs/masks) into a probe
+ * attached to the element, then read the probe's getBBox().
+ */
+function slotElementFrameBox(el) {
+  if (!el || !el.querySelectorAll) return null;
+  try {
+    const shapes = el.querySelectorAll('rect,circle,ellipse');
+    if (!shapes.length) return null;
+    const probe = el.ownerDocument.createElementNS(
+      'http://www.w3.org/2000/svg',
+      'g'
+    );
+    for (let i = 0; i < shapes.length; i++) {
+      probe.appendChild(shapes[i].cloneNode(true));
+    }
+    if (!probe.firstChild) return null;
+    el.appendChild(probe);
+    const bb = probe.getBBox();
+    el.removeChild(probe);
+    if (!bb || !(bb.width > 0) || !(bb.height > 0)) return null;
+    return { x: bb.x, y: bb.y, w: bb.width, h: bb.height };
+  } catch (_) {
+    return null;
+  }
+}
+
+/**
  * Inject mini previews into playable MainMenu skin slots only.
  * @param {SVGSVGElement} menuSvg
  */
@@ -1455,15 +1510,33 @@ export async function injectMenuSkinPreviews(menuSvg) {
     if (!groupId) continue;
     const img = await ensureIdleComposite(groupId);
     if (!img) continue;
+    // Clean slot contents, then place the image centered on the slot's
+    // real frame center (slotCx, slotCy) — never assume (0,0).
     while (slot.firstChild) slot.removeChild(slot.firstChild);
     const ns = 'http://www.w3.org/2000/svg';
     const image = document.createElementNS(ns, 'image');
     image.setAttribute('href', img.src);
     image.setAttributeNS('http://www.w3.org/1999/xlink', 'href', img.src);
-    image.setAttribute('x', '-22');
-    image.setAttribute('y', '-22');
-    image.setAttribute('width', '44');
-    image.setAttribute('height', '44');
+    const box = slotElementFrameBox(slot);
+    const targetW = Math.min(48, box ? Math.max(4, box.w) : 44);
+    const targetH = Math.min(48, box ? Math.max(4, box.h) : 44);
+    if (box) {
+      // fit the composite to the slot's inner area, centered on (cx, cy)
+      const fitScale = Math.min(targetW / (img.width || targetW), targetH / (img.height || targetH));
+      const iw = (img.width || targetW) * fitScale;
+      const ih = (img.height || targetH) * fitScale;
+      const cx = box.x + box.w / 2;
+      const cy = box.y + box.h / 2;
+      image.setAttribute('x', String(cx - iw / 2));
+      image.setAttribute('y', String(cy - ih / 2));
+      image.setAttribute('width', String(iw));
+      image.setAttribute('height', String(ih));
+    } else {
+      image.setAttribute('x', '-22');
+      image.setAttribute('y', '-22');
+      image.setAttribute('width', '44');
+      image.setAttribute('height', '44');
+    }
     image.setAttribute('preserveAspectRatio', 'xMidYMid meet');
     slot.appendChild(image);
   }

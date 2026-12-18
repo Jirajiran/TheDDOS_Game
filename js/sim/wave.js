@@ -423,7 +423,7 @@ function spawnRows(match, rows) {
         ensureUnitSkills(u);
       }
       u.weaponId = weaponId;
-      claimAreaOrder(u);
+      claimAreaOrder(u, match);
       attachUnitToGroup(group, u);
       registerSenseUnit(match, u);
       match.enemiesAlive += 1;

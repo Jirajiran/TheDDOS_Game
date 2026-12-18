@@ -544,6 +544,7 @@
     },
     "GEN_WOOD": {
       "kind": "PLACEABLE",
+      "skills": ["GEN_WOOD"],
       "maxStack": 2,
       "walkSolid": true,
       "projectileSolid": true,
@@ -579,6 +580,7 @@
     },
     "GEN_STONE": {
       "kind": "PLACEABLE",
+      "skills": ["GEN_STONE"],
       "maxStack": 2,
       "walkSolid": true,
       "projectileSolid": true,
@@ -614,6 +616,7 @@
     },
     "GEN_IRON": {
       "kind": "PLACEABLE",
+      "skills": ["GEN_IRON"],
       "maxStack": 2,
       "walkSolid": true,
       "projectileSolid": true,
@@ -649,6 +652,7 @@
     },
     "FACTORY_WEAPON": {
       "kind": "PLACEABLE",
+      "skills": ["UPGD_FACTORY_WEAPON"],
       "maxStack": 1,
       "walkSolid": true,
       "projectileSolid": true,

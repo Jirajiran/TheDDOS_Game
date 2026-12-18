@@ -66,7 +66,12 @@ export function resolveSkillId(skillId) {
  */
 export function ensureUnitSkills(unit) {
   if (!unit) return;
-  if (!unit.skills) unit.skills = Object.create(null);
+  if (!unit.skills) {
+    unit.skills = Object.create(null);
+    unit._skillRtCount = 0;
+    unit._skillTickIds = null;
+    unit._skillTickIdsCount = -1;
+  }
   const raw = Array.isArray(unit.skillIds) ? unit.skillIds : [];
   const ids = [];
   const seen = Object.create(null);
@@ -80,7 +85,10 @@ export function ensureUnitSkills(unit) {
   unit.skillIds = ids;
   for (let i = 0; i < ids.length; i++) {
     const id = ids[i];
-    if (!unit.skills[id]) unit.skills[id] = createSkillRuntime(id);
+    if (!unit.skills[id]) {
+      unit.skills[id] = createSkillRuntime(id);
+      unit._skillRtCount = (unit._skillRtCount | 0) + 1;
+    }
     const rt = unit.skills[id];
     const def = getSkillDef(id);
     rt.activationMode = resolveActivationMode(def);
@@ -114,6 +122,7 @@ export function tryBeginCastSkill(unit, payload = {}) {
   if (!rt) {
     rt = createSkillRuntime(skillId);
     unit.skills[skillId] = rt;
+    unit._skillRtCount = (unit._skillRtCount | 0) + 1;
   }
   const mode = rt.activationMode || resolveActivationMode(def);
   if (rt.enabled === false) {
@@ -272,7 +281,14 @@ function clearSkillEffects(unit, rt, def) {
  */
 export function tickUnitSkills(match, unit, dt) {
   if (!unit || !unit.active || !unit.skills) return;
-  const ids = Object.keys(unit.skills);
+  // Cached key list, invalidated by the runtime-creation counter (see
+  // ensureUnitSkills / tryBeginCastSkill) instead of Object.keys every step.
+  let ids = unit._skillTickIds;
+  if (!ids || unit._skillTickIdsCount !== (unit._skillRtCount | 0)) {
+    ids = Object.keys(unit.skills);
+    unit._skillTickIds = ids;
+    unit._skillTickIdsCount = unit._skillRtCount | 0;
+  }
   for (let i = 0; i < ids.length; i++) {
     const rt = unit.skills[ids[i]];
     const def = getSkillDef(rt.skillId);

@@ -16,6 +16,7 @@
       "allowedGoals": [
         "DESTROY_BASE",
         "ELIMINATE_PLAYER",
+        "ELIMINATE_TARGET",
         "SURVIVE_RETREAT",
         "SEEK_HEAL_POINT",
         "REGROUP_ALLIES"

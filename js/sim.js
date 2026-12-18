@@ -1,6 +1,5 @@
 import { ActionType } from './player/actions.js';
 import { tickAreaTriggers } from './combat/areaTriggers.js';
-import { claimAreaOrder, steerAreaOrder } from './sim/areaOrders.js';
 import {
   GAME_PACK,
   getBalancePack,
@@ -144,6 +143,8 @@ import {
   updateWaves,
 } from './sim/wave.js';
 export {
+  blockHasGenSkill,
+  blockHasUpgradeSkill,
   findInteractTarget,
   getGenReceiveState,
   takeGenResources,
@@ -334,48 +335,63 @@ export function initMatchGameplay(match, options = {}) {
   return match;
 }
 
+// Optional per-subsystem timing for the F3 perf HUD breakdown. When the flag
+// is off this is a plain call — zero measurement cost on the hot path.
+function timed(match, name, fn) {
+  if (!match || !match._perfBreakdownOn) { fn(); return; }
+  const t0 = performance.now();
+  fn();
+  const ms = performance.now() - t0;
+  const b = match._perfBreakdown || (match._perfBreakdown = Object.create(null));
+  const e = b[name] || (b[name] = { ms: 0, n: 0 });
+  e.ms += ms;
+  e.n += 1;
+}
+
 export function tickMatch(match, actions, mouseWorld, dt) {
   if (match.outcome) return match.outcome;
 
   match.simTime = (match.simTime || 0) + dt;
   updatePlaceGhost(match, mouseWorld);
 
-  const botActions = decideEnemyActions(match, dt);
-  const turretActions = decideTurretActions(match);
+  let botActions = [];
+  let turretActions = [];
+  timed(match, 'enemyAI', () => { botActions = decideEnemyActions(match, dt); });
+  timed(match, 'turretAI', () => { turretActions = decideTurretActions(match); });
   const allActions = actions.concat(botActions).concat(turretActions);
 
-  applyActions(match, allActions, mouseWorld, dt);
-  integrateUnitMotion(match, dt);
-  separateUnits(match);
-  updateCooldowns(match, dt);
-  tickWeaponBursts(match, dt);
-  tickMuzzleLead(match, dt);
-  tickHotbarSwitches(match, dt);
-  updateWeaponReloads(match, dt);
-  tickAllSkills(match, dt);
-  tickAllMeleeSwings(match, dt);
-  tickAllUnitVisuals(match, dt);
-  tickMeleeVfx(match, dt);
-  tickExplosionVfx(match, dt);
-  tickMoralePassives(match, dt);
-  tickShields(match, dt);
-  tickTauntFlags(match, dt);
-  updateProjectiles(match, dt);
-  updateBeams(match, dt);
-  updateBlockSystems(match, dt);
-  tickAreaTriggers(match, dt, {
+  timed(match, 'actions', () => applyActions(match, allActions, mouseWorld, dt));
+  timed(match, 'motion', () => integrateUnitMotion(match, dt));
+  timed(match, 'separate', () => separateUnits(match));
+  timed(match, 'cooldowns', () => updateCooldowns(match, dt));
+  timed(match, 'bursts', () => tickWeaponBursts(match, dt));
+  timed(match, 'muzzleLead', () => tickMuzzleLead(match, dt));
+  timed(match, 'hotbar', () => tickHotbarSwitches(match, dt));
+  timed(match, 'reloads', () => updateWeaponReloads(match, dt));
+  timed(match, 'skills', () => tickAllSkills(match, dt));
+  timed(match, 'meleeSwings', () => tickAllMeleeSwings(match, dt));
+  timed(match, 'unitVisuals', () => tickAllUnitVisuals(match, dt));
+  timed(match, 'meleeVfx', () => tickMeleeVfx(match, dt));
+  timed(match, 'explosionVfx', () => tickExplosionVfx(match, dt));
+  timed(match, 'morale', () => tickMoralePassives(match, dt));
+  timed(match, 'shields', () => tickShields(match, dt));
+  timed(match, 'taunt', () => tickTauntFlags(match, dt));
+  timed(match, 'projectiles', () => updateProjectiles(match, dt));
+  timed(match, 'beams', () => updateBeams(match, dt));
+  timed(match, 'blockSystems', () => updateBlockSystems(match, dt));
+  timed(match, 'areaTriggers', () => tickAreaTriggers(match, dt, {
     applyDamageToUnit,
     applyDamageToBlock,
     applyDamageToVehicle,
-  });
-  flushVehicleDriverDamage(match, applyDamageToUnit);
-  updateFactory(match, dt);
-  applyEnemyContactDamage(match, dt);
-  updateDrops(match, dt);
-  pickupDrops(match);
-  updateInteractPrompt(match);
-  updateWaves(match, dt);
-  updatePlayerRespawn(match, dt);
+  }));
+  timed(match, 'vehicleDmg', () => flushVehicleDriverDamage(match, applyDamageToUnit));
+  timed(match, 'factory', () => updateFactory(match, dt));
+  timed(match, 'contactDmg', () => applyEnemyContactDamage(match, dt));
+  timed(match, 'drops', () => updateDrops(match, dt));
+  timed(match, 'pickup', () => pickupDrops(match));
+  timed(match, 'interact', () => updateInteractPrompt(match));
+  timed(match, 'waves', () => updateWaves(match, dt));
+  timed(match, 'respawn', () => updatePlayerRespawn(match, dt));
 
   if (match.base && match.base.alive && match.base.hp <= 0) {
     destroyBlock(match, match.base);
@@ -450,7 +466,7 @@ function applyFactoryTake(match, blockId, slotIndex, role) {
   else noteFactory(match, ['Cannot insert', 'Factory is working']);
 }
 
-function applyActions(match, actions, mouseWorld, dt) {
+export function applyActions(match, actions, mouseWorld, dt) {
   const player = getPlayerUnit(match);
   const moveIntent = Object.create(null);
   const vehicleMove = Object.create(null);
@@ -647,13 +663,11 @@ function applyActions(match, actions, mouseWorld, dt) {
     }
     const intent = moveIntent[u.id];
     const speedMult = getEffectiveSpeedMult(u);
-    if (u.role !== 'player') claimAreaOrder(u);
-    const order = steerAreaOrder(u);
-    if (order) {
-      u.vx = order.dx * u.speed * speedMult;
-      u.vy = order.dy * u.speed * speedMult;
-      continue;
-    }
+    // No Area-order override here any more: a claimed order feeds
+    // decideEnemyActions as pathGoal, and the stage runners emit the same
+    // MOVE/AIM/FIRE actions as for any other goal. Overriding velocity (and
+    // aim/facing) here made ordered units walk a straight line only and
+    // never turn toward targets — Block spawns looked broken vs wave spawns.
     if (intent) {
       u.vx = intent.dx * u.speed * speedMult;
       u.vy = intent.dy * u.speed * speedMult;

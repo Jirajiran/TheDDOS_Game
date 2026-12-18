@@ -10,6 +10,7 @@ import {
   setActiveTheme,
 } from '../assets/closedCatalog.js';
 import {
+  buildGameplayLayerArtPool,
   getUnitVisualSvgText,
   initUnitVisualFromSvgText,
   isUnitVisualReady,
@@ -25,7 +26,10 @@ import { fetchSvgTextCached } from '../assets/svgTextCache.js';
  *   themeId?: string,
  *   force?: boolean,
  *   onProgress?: (pct: number, label: string) => void,
+ *   manifest?: { skins?: string[], blockArtIds?: string[], vehicleBases?: string[] }|null,
  * }} [opts]
+ * `manifest` (lazy bake): warm ONLY the art the match declares. Omitted =
+ * bake every catalog group (editor/menu browsing keeps the old behavior).
  */
 export async function ensureThemeArtReady(opts = {}) {
   const report = opts.onProgress || (() => {});
@@ -52,25 +56,42 @@ export async function ensureThemeArtReady(opts = {}) {
   // Reuse only when the baked source IS this theme catalog. A legacy
   // Unit_Template.svg bake (menu preload) must never satisfy Theme art —
   // the parts-based bake expects Unit_Catalog group ids (Asset_Body_*).
+  // With a manifest, reuse also requires the declared skins to be warmed:
+  // an earlier lazy bake for a DIFFERENT match must not skip this one's set
+  // (on-demand fallback would still cover it, but warming here keeps the
+  // first frame complete, and is a cache-hit no-op when already baked).
+  const manifest = opts.manifest || null;
   if (!opts.force && isUnitVisualReady() && getUnitVisualSvgText() === text) {
+    if (manifest && manifest.skins && manifest.skins.length) {
+      await buildGameplayLayerArtPool(null, manifest.skins);
+      await Promise.all([
+        preloadBlockArt(manifest.blockArtIds),
+        preloadVehicleArt(manifest.vehicleBases),
+        preloadEquipArtCache(manifest.weaponIds),
+      ]);
+    }
     report(100, 'Theme art ready');
     return { ok: true, reused: true };
   }
 
   report(40, 'Baking unit visuals…');
-  const visualOk = await initUnitVisualFromSvgText(text, (label, done, total) => {
-    const pct = 40 + Math.round(((done || 0) / Math.max(1, total || 1)) * 40);
-    report(pct, label || 'Unit visuals…');
-  });
+  const visualOk = await initUnitVisualFromSvgText(
+    text,
+    (label, done, total) => {
+      const pct = 40 + Math.round(((done || 0) / Math.max(1, total || 1)) * 40);
+      report(pct, label || 'Unit visuals…');
+    },
+    manifest ? manifest.skins : undefined
+  );
   if (!visualOk) {
     throw new Error('Theme unit visual bake returned empty');
   }
 
   report(85, 'Block / vehicle / equip…');
   await Promise.all([
-    preloadBlockArt(),
-    preloadVehicleArt(),
-    preloadEquipArtCache(),
+    preloadBlockArt(manifest ? manifest.blockArtIds : undefined),
+    preloadVehicleArt(manifest ? manifest.vehicleBases : undefined),
+    preloadEquipArtCache(manifest ? manifest.weaponIds : undefined),
   ]);
 
   report(95, 'UI theme swatches…');

@@ -44,7 +44,7 @@ export function createPanels(_dom, hooks) {
     const match = hooks.getMatch();
     const inv = match && match.inventory;
     const recipes = CRAFT_RECIPES.filter((r) => recipeInTab(r, craftCategory)).map(
-      (r) => {
+      (r, idx) => {
         const def = getItemDef(r.itemId);
         const costBits = [];
         if (r.cost) {
@@ -57,7 +57,13 @@ export function createPanels(_dom, hooks) {
           ...r,
           _label: def ? def.label : r.itemId,
           _costText: costBits.join(' · ') || '—',
-          _status: lastStatus,
+          // Status belongs to the selected recipe only (row 0 when nothing is
+          // selected yet, so the notice line can still surface it). Stamping
+          // it on every row made one failed buy look like every record was full.
+          _status:
+            lastStatus && (craftSelectedIndex < 0 ? idx === 0 : idx === craftSelectedIndex)
+              ? lastStatus
+              : '',
         };
       }
     );
@@ -74,7 +80,9 @@ export function createPanels(_dom, hooks) {
 
   function setStatus(msg, _ok) {
     lastStatus = msg || '';
-    statusTimer = 0;
+    // Expire in ~3s (counted down in tick) so a stale "Inventory full" can
+    // never outlive the situation that produced it.
+    statusTimer = lastStatus ? 3 : 0;
     syncSvgCraft();
   }
 
@@ -248,7 +256,15 @@ export function createPanels(_dom, hooks) {
     if (hooks.playerUi.syncGenPanel) hooks.playerUi.syncGenPanel(info);
   }
 
-  function tick(_dt) {
+  function tick(dt) {
+    if (lastStatus && statusTimer > 0) {
+      statusTimer -= Math.max(0, Number(dt) || 0);
+      if (statusTimer <= 0) {
+        lastStatus = '';
+        statusTimer = 0;
+        if (openKind === 'craft') syncSvgCraft();
+      }
+    }
     const match = hooks.getMatch && hooks.getMatch();
     if (match && match.lastTakeResult) {
       const r = match.lastTakeResult;

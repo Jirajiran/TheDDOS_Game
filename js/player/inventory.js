@@ -693,21 +693,44 @@ export function deductCost(inventory, cost) {
  * Dry-run: would result fit after deducting cost?
  * Simulates deduct then add; does not mutate.
  */
-export function canFitCraftResult(inventory, itemId, count) {
+export function canFitCraftResult(inventory, itemId, count, cost) {
   const def = getItemDef(itemId);
   if (!def || count <= 0) return false;
   const maxStack = def.maxStack || 64;
+  // Simulate deducting cost first (mirrors deductCost): a slot emptied by
+  // payment counts as EMPTY space for the result.
+  const sim = inventory.map((s) => ({
+    itemId: s ? s.itemId : null,
+    count: s ? s.count || 0 : 0,
+    kind: s ? s.kind : ItemKind.EMPTY,
+  }));
+  if (cost) {
+    for (const costId of Object.keys(cost)) {
+      let need = cost[costId];
+      for (let i = 0; i < sim.length && need > 0; i++) {
+        const slot = sim[i];
+        if (slot.itemId !== costId || slot.count <= 0) continue;
+        const take = Math.min(slot.count, need);
+        slot.count -= take;
+        need -= take;
+        if (slot.count <= 0) {
+          slot.itemId = null;
+          slot.kind = ItemKind.EMPTY;
+        }
+      }
+    }
+  }
   let left = count;
-  // Existing stacks
-  for (let i = 0; i < inventory.length && left > 0; i++) {
-    const slot = inventory[i];
+  // Existing stacks (after simulated payment)
+  for (let i = 0; i < sim.length && left > 0; i++) {
+    const slot = sim[i];
     if (slot.itemId === itemId && slot.count < maxStack) {
       left -= Math.min(maxStack - slot.count, left);
     }
   }
   // Empty slots
-  for (let i = 0; i < inventory.length && left > 0; i++) {
-    if (inventory[i].kind !== ItemKind.EMPTY) continue;
+  for (let i = 0; i < sim.length && left > 0; i++) {
+    if (sim[i].kind !== ItemKind.EMPTY) continue;
     left -= Math.min(maxStack, left);
   }
   return left <= 0;
@@ -734,7 +757,7 @@ export function tryCraftBuy(inventory, recipe, opts = {}) {
   // Tier 3 already worn does not grow the bar and stays on the normal check.
   if (
     !expandsBag &&
-    !canFitCraftResult(inventory, recipe.itemId, resultCount)
+    !canFitCraftResult(inventory, recipe.itemId, resultCount, freeCraft ? null : recipe.cost)
   ) {
     return { ok: false, reason: 'Inventory full' };
   }

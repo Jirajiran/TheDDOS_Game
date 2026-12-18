@@ -43,6 +43,8 @@ import {
 } from './session/memento.js';
 import { createPanels } from './ui/panels.js';
 import {
+  blockHasGenSkill,
+  blockHasUpgradeSkill,
   getGenReceiveState,
   initMatchGameplay,
   restoreMatchFromSnapshot,
@@ -913,7 +915,7 @@ export function createApp(dom) {
         return true;
       case 'gen': {
         if (!(await devEnsurePlaying())) return false;
-        const gen = devFindBlock((b) => b.isGen && b.genRate);
+        const gen = devFindBlock((b) => blockHasGenSkill(state.match, b));
         const base = devFindBlock((b) => b.isDefeatCondition);
         if (panels && gen) panels.openReceive({ type: 'receive-gen', blockId: gen.id });
         else if (panels && base) panels.openReceive({ type: 'receive-base', blockId: base.id });
@@ -927,7 +929,7 @@ export function createApp(dom) {
       }
       case 'upgrade': {
         if (!(await devEnsurePlaying())) return false;
-        const factory = devFindBlock((b) => b.isFactory);
+        const factory = devFindBlock((b) => blockHasUpgradeSkill(state.match, b));
         if (panels && factory && state.match) {
           // Real flow: sim sets pendingUi, panels.consumePendingUi opens it.
           state.match.pendingUi = { type: 'upgrade', blockId: factory.id };

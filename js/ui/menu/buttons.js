@@ -8,6 +8,7 @@ import {
   PLAYABLE_MENU_SKINS,
   clampPlayableMenuSkinId,
 } from '../../view/unitVisual.js';
+import { pullSvgNodes } from '../svgMount.js';
 
 export function installMenuButtons(api) {
   api.makeHitTarget = function makeHitTarget(el) {
@@ -153,37 +154,20 @@ export function installMenuButtons(api) {
     const btn = api.$('btn_Audio');
     if (!btn || !api.state.svgRoot || btn.dataset.audioArtReady === '1') return;
     try {
-      const res = await fetch(`${BTN_SVG_URL}?v=20261021b`, { cache: 'no-cache' });
-      if (!res.ok) return;
-      const doc = new DOMParser().parseFromString(await res.text(), 'image/svg+xml');
-      const trueSrc = doc.getElementById('btn_Audio_True');
-      const falseSrc = doc.getElementById('btn_Audio_False');
-      if (!trueSrc || !falseSrc) return;
-  
-      let defs = api.state.svgRoot.querySelector('defs');
-      if (!defs) {
-        defs = document.createElementNS(SVG_NS, 'defs');
-        api.state.svgRoot.insertBefore(defs, api.state.svgRoot.firstChild);
-      }
-      const needIds = [
-        'Ui_Btn_Color_0_Layer1_0_FILL',
-        'Ui_Btn_Color_0_Layer0_0_1_STROKES',
-        'Ui_Btn_Color_4_Layer1_0_FILL',
-        'Ui_Btn_Color_4_Layer0_0_1_STROKES',
-        'Ui_IconUi_2_Layer1_0_FILL',
-        'Ui_IconUi_3_Layer1_0_FILL',
-        'IconUi_3_Layer1_0_FILL',
-      ];
-      for (let i = 0; i < needIds.length; i++) {
-        const id = needIds[i];
-        if (api.state.svgRoot.getElementById(id)) continue;
-        const src = doc.getElementById(id);
-        if (!src) continue;
-        const clone = src.cloneNode(true);
-        clone.setAttribute('id', id);
-        defs.appendChild(clone);
-      }
-  
+      // Use central pullSvgNodes to fetch Btn.svg, copy defs, namespace ids.
+      const svgRoot = api.state.svgRoot;
+      const result = await pullSvgNodes(`${BTN_SVG_URL}?v=20261021b`, {
+        prefix: 'muteBtn_',
+        resolveRefs: true,
+      }, svgRoot);
+
+      // Find cloned elements for btn_Audio_True and btn_Audio_False
+      const trueId = result.idMap.get('btn_Audio_True');
+      const falseId = result.idMap.get('btn_Audio_False');
+      const trueClone = trueId ? result.clones[trueId] : null;
+      const falseClone = falseId ? result.clones[falseId] : null;
+      if (!trueClone || !falseClone) return;
+
       // Hide baked MainMenu art under the hit target.
       const kids = Array.from(btn.children);
       for (let i = 0; i < kids.length; i++) {
@@ -191,7 +175,7 @@ export function installMenuButtons(api) {
         kids[i].style.display = 'none';
         kids[i].setAttribute('aria-hidden', 'true');
       }
-  
+
       const mountArt = (src, key) => {
         const g = src.cloneNode(true);
         api.stripIds(g);
@@ -200,8 +184,8 @@ export function installMenuButtons(api) {
         btn.appendChild(g);
         return g;
       };
-      mountArt(trueSrc, 'true');
-      mountArt(falseSrc, 'false');
+      mountArt(trueClone, 'true');
+      mountArt(falseClone, 'false');
       btn.dataset.audioArtReady = '1';
     } catch (_) {
       /* optional — syncAudioIcon falls back to baked icons */

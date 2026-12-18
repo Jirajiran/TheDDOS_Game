@@ -20,7 +20,10 @@ import {
   isUnitVisualReady,
 } from '../view/unitVisual.js';
 import { getGameplayArtPool } from '../view/artPool.js';
+import { preloadBlockArt } from '../view/blockArt.js';
+import { preloadVehicleArt } from '../view/vehicleArt.js';
 import { ensureThemeArtReady } from './ensureThemeArt.js';
+import { collectBakeManifest } from './bakeManifest.js';
 
 const STAGE_TIMEOUT_MS = 10000;
 
@@ -90,6 +93,13 @@ export async function runLoading(onProgress, opts = {}) {
 
   report(5, 'Match load — parallel pools + world…');
 
+  // Lazy bake manifest: which art this match declares (placed objects +
+  // pack links + always-render skins/weapons). Collected once here so the
+  // parallel equip stage and the art_pool stage warm the same set.
+  const bakeManifest = collectBakeManifest({
+    mapDoc: playMap && (playMap.mapDoc || playMap.roomMap),
+  });
+
   const wave1 = await runParallelStages(
     [
       {
@@ -119,32 +129,47 @@ export async function runLoading(onProgress, opts = {}) {
         id: 'equip_art_cache',
         required: true,
         timeoutMs: 60000,
-        run: () => preloadEquipArtCache(),
+        run: () => preloadEquipArtCache(bakeManifest.weaponIds),
       },
       {
         id: 'art_pool',
         required: true,
         timeoutMs: 120000,
         run: async () => {
+          // Lazy bake: warm only the manifest set collected above.
+          // Anything it misses bakes on first draw (unit/block/vehicle/
+          // weapon fallbacks).
+          const manifest = bakeManifest;
           if (!isUnitVisualReady()) {
             await ensureThemeArtReady({
               themeId: (playMap && (playMap.themeId || (playMap.roomMeta && playMap.roomMeta.themeId))) || undefined,
+              manifest,
               onProgress: (pct, label) => {
                 report(5 + Math.round((pct / 100) * 15), label || 'Theme art…');
               },
             });
+          } else if (manifest.skins.length || manifest.blockArtIds.length || manifest.vehicleBases.length) {
+            // Theme already baked (earlier match/menu): warm this match's
+            // declared set if not cached yet — cache-hit no-op for art
+            // already baked, and never a full-catalog rebake.
+            await buildGameplayLayerArtPool(null, manifest.skins);
+            await preloadBlockArt(manifest.blockArtIds);
+            await preloadVehicleArt(manifest.vehicleBases);
           }
           if (!isUnitVisualReady()) {
             throw new Error('Unit visual not ready after theme load');
           }
           let pool = getGameplayArtPool();
           if (!pool || !pool.size) {
-            pool = await buildGameplayLayerArtPool((label, done, total) => {
-              report(
-                20 + Math.round(((done || 0) / Math.max(1, total || 1)) * 20),
-                label || 'Art pool…'
-              );
-            });
+            pool = await buildGameplayLayerArtPool(
+              (label, done, total) => {
+                report(
+                  20 + Math.round(((done || 0) / Math.max(1, total || 1)) * 20),
+                  label || 'Art pool…'
+                );
+              },
+              manifest.skins.length ? manifest.skins : undefined
+            );
           }
           if (!pool || !pool.size) {
             throw new Error('Art pool empty after bake');

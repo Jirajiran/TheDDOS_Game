@@ -133,6 +133,9 @@ export function drawArtPoolEntry(ctx, entry, x, y, destW, destH, opts) {
 export function drawArtPoolGimmick(ctx, entry, x, y, destW, destH, opts) {
   if (!ctx || !entry || !entry.image || !entry.image.width) return false;
   const o = opts || {};
+  // Fully transparent light draws nothing — skip the hard-light composite
+  // entirely (daytime alpha is 0; the blend setup alone is the costly part).
+  if (o.kind === 'light' && typeof o.alpha === 'number' && o.alpha <= 0) return false;
   ctx.save();
   if (o.kind === 'light') ctx.globalCompositeOperation = 'hard-light';
   // Light intensity (time-of-day): scales the whole hard-light composite.
@@ -377,6 +380,15 @@ export async function rasterMarkupToEntry(markup, destW, destH, opts) {
       console.warn('[artPool] Could not decode pixel-art PNG:', error);
       return null;
     });
+    // RAM: a baked entry held 3 copies of the same sprite (raw RGBA
+    // `pixels`, base64 `dataUrl`, decoded `image` bitmap) for every art
+    // group in every catalog — hundreds of MB at first match load.
+    // Gameplay draw uses ONLY `image` (see drawArtPoolEntry), so by
+    // default drop the raw pixels and the base64 string once decode
+    // succeeded. opts.keepFat (editor path only — poolSpriteImage reads
+    // .pixels rect-by-rect, mountPoolPreview reads .dataUrl) retains both.
+    // Decode failure keeps dataUrl so ensureEntryImage can retry later.
+    const keepFat = !!(opts && opts.keepFat);
     return {
       cellSize: ART_POOL_PIXEL,
       frameW: w,
@@ -384,8 +396,8 @@ export async function rasterMarkupToEntry(markup, destW, destH, opts) {
       anchorX: w / 2,
       anchorY: h / 2,
       pixelArt: true,
-      pixels: imageData.data.slice(),
-      dataUrl,
+      pixels: keepFat ? imageData.data.slice() : undefined,
+      dataUrl: keepFat || !outImg ? dataUrl : '',
       image: outImg,
     };
   } catch (error) {
@@ -404,11 +416,15 @@ export async function rasterMarkupToEntry(markup, destW, destH, opts) {
  */
 export async function rasterSvgXmlToEntry(xmlSvg, framePx, opts) {
   const px = Math.max(ART_POOL_PIXEL, framePx | 0);
+  // Editor-only entry point: poolSpriteImage/mountPoolPreview read the fat
+  // fields (pixels rects, dataUrl <img>), so retain them here — gameplay
+  // entries bake through rasterMarkupToEntry directly and stay lean.
+  const merged = Object.assign({}, opts, { keepFat: true });
   return rasterMarkupToEntry(
     '<?xml version="1.0" encoding="UTF-8"?>' + xmlSvg,
     px,
     px,
-    opts
+    merged
   );
 }
 

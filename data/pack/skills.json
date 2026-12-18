@@ -60,6 +60,112 @@
         "type": "HEAL_SELF",
         "amount": 5
       }
+    },
+    "UPGD_FACTORY_WEAPON": {
+      "id": "UPGD_FACTORY_WEAPON",
+      "label": "Upgrade Weapon",
+      "artId": "",
+      "castTimeSec": 0,
+      "activeDurationSec": 0,
+      "cooldownSec": 0,
+      "effect": {
+        "type": "UPGRADE_ITEM",
+        "rows": [
+          {
+            "itemId": "SMG",
+            "outputId": "SMG_MODIFIED",
+            "timeSec": 15,
+            "speedPct": 0
+          },
+          {
+            "itemId": "AK47",
+            "outputId": "AK47_MODIFIED",
+            "timeSec": 20,
+            "speedPct": 0
+          },
+          {
+            "itemId": "SHOTGUN_SHELL",
+            "outputId": "SHOTGUN_SHELL_MODIFIED",
+            "timeSec": 18,
+            "speedPct": 0
+          },
+          {
+            "itemId": "SHOTGUN_BUCK",
+            "outputId": "SHOTGUN_BUCK_MODIFIED",
+            "timeSec": 18,
+            "speedPct": 0
+          },
+          {
+            "itemId": "KAR98",
+            "outputId": "KAR98_MODIFIED",
+            "timeSec": 25,
+            "speedPct": 0
+          }
+        ]
+      }
+    },
+    "GEN_WOOD": {
+      "id": "GEN_WOOD",
+      "label": "Wood Gen",
+      "artId": "",
+      "castTimeSec": 0,
+      "activeDurationSec": 0,
+      "cooldownSec": 50,
+      "effect": {
+        "type": "GENERATE_RESOURCE",
+        "itemId": "WOOD",
+        "amount": 5,
+        "intervalSec": 50,
+        "rows": [
+          {
+            "itemId": "WOOD",
+            "amount": 5,
+            "intervalSec": 50
+          }
+        ]
+      }
+    },
+    "GEN_STONE": {
+      "id": "GEN_STONE",
+      "label": "Stone Gen",
+      "artId": "",
+      "castTimeSec": 0,
+      "activeDurationSec": 0,
+      "cooldownSec": 90,
+      "effect": {
+        "type": "GENERATE_RESOURCE",
+        "itemId": "STONE",
+        "amount": 3,
+        "intervalSec": 90,
+        "rows": [
+          {
+            "itemId": "STONE",
+            "amount": 3,
+            "intervalSec": 90
+          }
+        ]
+      }
+    },
+    "GEN_IRON": {
+      "id": "GEN_IRON",
+      "label": "Iron Gen",
+      "artId": "",
+      "castTimeSec": 0,
+      "activeDurationSec": 0,
+      "cooldownSec": 180,
+      "effect": {
+        "type": "GENERATE_RESOURCE",
+        "itemId": "IRON",
+        "amount": 1,
+        "intervalSec": 180,
+        "rows": [
+          {
+            "itemId": "IRON",
+            "amount": 1,
+            "intervalSec": 180
+          }
+        ]
+      }
     }
   }
 }

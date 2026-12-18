@@ -13,10 +13,12 @@
  * 10. Sticky Preview -> keeps selected map preview displayed
  */
 import {
+  PLAYABLE_MENU_SKINS,
   clampPlayableMenuSkinId,
   ensureIdleComposite,
   initUnitVisualFromSvgText,
   isUnitVisualReady,
+  menuSkinToGroupId,
 } from './view/unitVisual.js';
 import { UNIT_TEMPLATE_FILE } from './assets/closedCatalog.js';
 import { fetchSvgTextCached } from './assets/svgTextCache.js';
@@ -164,7 +166,15 @@ export function createMainMenuUi(opts) {
         const text = await fetchSvgTextCached(UNIT_TEMPLATE_FILE(), {
           source: 'Unit catalog for skin catalog',
         });
-        if (text) await initUnitVisualFromSvgText(text);
+        // Lazy bake: the menu only displays the playable skins — bake just
+        // those; match loading warms its own manifest set on top.
+        if (text) {
+          await initUnitVisualFromSvgText(
+            text,
+            null,
+            PLAYABLE_MENU_SKINS.map((id) => menuSkinToGroupId(id))
+          );
+        }
       } catch (err) {
         console.warn('[TheDDOS] Failed to preload unit catalog for skin catalog:', err);
       }
@@ -722,8 +732,12 @@ export function createMainMenuUi(opts) {
 
           var mountNode = document.getElementById("main-menu-mount") || document.getElementById("screen-menu") || document.body;
           var rect = mountNode.getBoundingClientRect();
-          var w = rect.width || window.innerWidth || 1280;
-          var h = rect.height || window.innerHeight || 720;
+          // #app is a fixed 1280x720 stage scaled by fitStage(); the rect already
+          // includes that scale, so sizing the canvas from it applies the scale
+          // twice (menu shrinks to the top-left instead of filling the stage).
+          // offsetWidth/Height are layout sizes, unaffected by transforms.
+          var w = mountNode.offsetWidth || rect.width || window.innerWidth || 1280;
+          var h = mountNode.offsetHeight || rect.height || window.innerHeight || 720;
           var dpr = window.devicePixelRatio || 1;
 
           var designW = 1280;

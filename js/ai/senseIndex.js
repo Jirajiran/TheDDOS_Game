@@ -148,9 +148,17 @@ export function registerSenseBlock(match, block) {
   const team = block.team | 0;
   if (!team || team === TEAM.NEUTRAL) return;
   if (block.isHarvest) return;
-  // Combat set only — not every walk-solid wall (avoids bloating sense buckets).
+  // Sense set — base/turret/armed PLUS production blocks (factory/gen):
+  // an enemy factory is a legitimate target, and excluding it here made
+  // bots blind to it entirely (never a candidate, whatever the score).
+  // Walls/ordinary solids stay out so buckets do not bloat.
   const combat =
-    block.isDefeatCondition || block.isTurret || !!block.weaponId;
+    block.isDefeatCondition ||
+    block.isTurret ||
+    !!block.weaponId ||
+    block.isFactory ||
+    block.isGen ||
+    !!block.isHeal;
   if (!combat) return;
   const idx = ensureSenseIndex(match);
   const id = block.id;

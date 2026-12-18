@@ -17,6 +17,8 @@ import {
   isWeaponSlot,
 } from '../player/inventory.js';
 import {
+  blockHasGenSkill,
+  blockHasUpgradeSkill,
   findInteractTarget,
   findNearbyBackpackDrop,
   getEquippedBackpackTier,
@@ -32,6 +34,24 @@ import { formatAmmoHud } from '../combat/weapons.js';
  * Play frame: poll input, send the same actions into the sim, refresh the HUD.
  * The hub owns screen changes and the animation loop.
  */
+// Segment timing for the F3 HUD — the sim breakdown (timed() in sim.js)
+// only covers tickMatch; the untimed wrapper work (input poll, panels,
+// hotbar, HUD DOM sync, autosave) was where ms hid. Same flag/drop-in
+// pattern: accumulated counters consumed by paintPerfDebug.
+function segTimed(match, name, fn) {
+  if (!match || !match._perfBreakdownOn) {
+    fn();
+    return;
+  }
+  const t0 = performance.now();
+  fn();
+  const ms = performance.now() - t0;
+  const b = match._perfBreakdown || (match._perfBreakdown = Object.create(null));
+  const e = b[name] || (b[name] = { ms: 0, n: 0 });
+  e.ms += ms;
+  e.n += 1;
+}
+
 export function createPlaySession(hub) {
   /** Live room connection (null when Alone / offline). */
   function onlineConnection() {
@@ -52,15 +72,16 @@ export function createPlaySession(hub) {
     return s;
   }
 
-  function blockHasConfiguredOutputs(block) {
+  function blockHasConfiguredOutputs(match, block) {
     if (!block) return false;
+    // Base storage feed (inherent BaseBlock generators) counts as outputs.
     if (block.generatorList && block.generatorList.length) {
       for (let i = 0; i < block.generatorList.length; i++) {
         if (block.generatorList[i] && block.generatorList[i].itemId) return true;
       }
     }
-    if (block.genRate && block.genRate.itemId) return true;
-    return false;
+    // Panels follow attached work skills only — record kind/flags never do.
+    return blockHasGenSkill(match, block);
   }
 
   function syncInteractiveUi(match) {
@@ -73,8 +94,8 @@ export function createPlaySession(hub) {
     }
     const best = findInteractTarget(match, player);
     // Gen / Base: only when outputs are configured — not merely because it is a Base.
-    const nearGenOrBase = !!(best && blockHasConfiguredOutputs(best));
-    const nearFactory = !!(best && best.isFactory);
+    const nearGenOrBase = !!(best && blockHasConfiguredOutputs(match, best));
+    const nearFactory = !!(best && blockHasUpgradeSkill(match, best));
     playerUi.setInteractiveVisible(nearGenOrBase || nearFactory);
 
     if (playerUi.isGenOpen && playerUi.isGenOpen() && !nearGenOrBase) {
@@ -114,6 +135,12 @@ export function createPlaySession(hub) {
 
   function updateHud(match) {
     const { state, playerUi } = hub;
+    // HUD text/state changes at human timescale — running the full DOM sync
+    // at 30Hz made layout thrash show up as update spikes (the breakdown
+    // rows stayed tiny while update read 6ms+). Half rate (15Hz) keeps HP
+    // tween and labels indistinguishable, at half the DOM cost.
+    state._hudTick = (state._hudTick | 0) + 1;
+    if (state._hudTick & 1) return;
     const player = getPlayerUnit(match);
     let gunName = 'EMPTY';
     let ammoLine = 'AMMO : —';
@@ -208,7 +235,7 @@ export function createPlaySession(hub) {
 
     try {
       state.autosaveAcc += dt;
-      hub.tryAutosave(false);
+      segTimed(match, 'autosave', () => hub.tryAutosave(false));
 
       const cssW = canvas.clientWidth;
       const cssH = canvas.clientHeight;
@@ -221,22 +248,25 @@ export function createPlaySession(hub) {
         match.pools && match.pools.units
           ? match.pools.units[playerId]
           : null;
-      const polled = state.input.poll(
-        playerId,
-        state.camera,
-        cssW,
-        cssH,
-        match.activeHotbar,
-        match.inventory,
-        {
-          driving: !!(
-            playerUnit &&
-            playerUnit.vehicleId != null &&
-            playerUnit.hiddenInVehicle &&
-            !playerUnit.vehicleTween
-          ),
-        }
-      );
+      let polled;
+      segTimed(match, 'input', () => {
+        polled = state.input.poll(
+          playerId,
+          state.camera,
+          cssW,
+          cssH,
+          match.activeHotbar,
+          match.inventory,
+          {
+            driving: !!(
+              playerUnit &&
+              playerUnit.vehicleId != null &&
+              playerUnit.hiddenInVehicle &&
+              !playerUnit.vehicleTween
+            ),
+          }
+        );
+      });
       state.mouseScreenX = polled.mouseScreenX;
       state.mouseScreenY = polled.mouseScreenY;
 
@@ -257,9 +287,10 @@ export function createPlaySession(hub) {
         hub.dispatchUi('chatToggle');
       }
 
-      syncInteractiveUi(match);
-
-      handleCraftOrBackpackF(polled, match, dt);
+      segTimed(match, 'interactUi', () => {
+        syncInteractiveUi(match);
+        handleCraftOrBackpackF(polled, match, dt);
+      });
       if (polled.interactTogglePressed) hub.dispatchUi('interact');
       if (polled.fistTogglePressed) hub.dispatchUi('castFist');
       if (match.playerDead || match.cameraFreeFly) {
@@ -277,8 +308,10 @@ export function createPlaySession(hub) {
         );
         const outcome = tickMatch(match, [], polled.mouseWorld, dt);
         if (state.panels) {
-          state.panels.consumePendingUi(match);
-          state.panels.tick(dt);
+          segTimed(match, 'panels', () => {
+            state.panels.consumePendingUi(match);
+            state.panels.tick(dt);
+          });
         }
         if (outcome === 'win' || outcome === 'lose') {
           hub.endMatch(outcome);
@@ -352,8 +385,10 @@ export function createPlaySession(hub) {
       }
 
       if (state.panels) {
-        state.panels.consumePendingUi(match);
-        state.panels.tick(dt);
+        segTimed(match, 'panels', () => {
+          state.panels.consumePendingUi(match);
+          state.panels.tick(dt);
+        });
       }
 
       if (
@@ -368,7 +403,7 @@ export function createPlaySession(hub) {
         hub.endMatch(outcome);
       }
     } finally {
-      updateHud(match);
+      segTimed(match, 'hud', () => updateHud(match));
     }
   }
 

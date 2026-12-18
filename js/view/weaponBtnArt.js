@@ -676,7 +676,9 @@ async function rasterIcon(sourceDoc, defs, groupId) {
   const src = sourceDoc.getElementById(groupId);
   if (!src) return null;
   const clone = src.cloneNode(true);
-  clone.setAttribute('transform', 'matrix(1,0,0,1,0,0)');
+  // Normalize SizeView offset so the art's origin sits at (0,0) in the clone
+  normalizeCloneToSizeViewOrigin(clone);
+  stripReferenceMarkers(clone);
   const host = mountHost(defs.cloneNode(true));
   host.appendChild(clone);
   // Red frame rules: viewBox = plate rect, art clipped to plate.
@@ -690,14 +692,26 @@ async function rasterIcon(sourceDoc, defs, groupId) {
     clipCloneToLocalRect(clone, redPlate.box);
   }
   host.remove();
-  const framePx = pixelFrameForBounds(box.w, box.h, Math.max(box.w, box.h));
+  // Use L3_SIZE as the reference frame pixel size (same default rasterLocal uses),
+  // instead of Math.max(box.w, box.h) which was incorrect.
+  const framePx = pixelFrameForBounds(box.w, box.h, L3_SIZE);
   return rasterLocal(defs, clone, box, 0, framePx);
 }
 
 /**
- * @param {Record<string, { group: string, core?: string|null, rpg?: boolean }>} table
+ * Lazy bake (Segment R) — same split as blockArt/vehicleArt: fetch + parse
+ * + discover the three catalogs once (`loadWeaponDocs`), rasterize per
+ * weapon row on demand. `preloadWeaponBtnArt(table, manifestIds)` warms
+ * only the declared rows (match load); omitted manifest = legacy bake-all
+ * (editor/menu browsing). Getter misses kick the on-demand bake and keep
+ * returning null this frame — callers already tolerate that until ready.
  */
-export function preloadWeaponBtnArt(table) {
+let _docs = null; // { doc, defs, iconDoc, iconDefs }
+const _pendingRow = new Map();
+const _missingRow = new Set();
+let _rowTable = null;
+
+function loadWeaponDocs() {
   if (_load) return _load;
   _load = (async () => {
     let holdText = '';
@@ -749,51 +763,192 @@ export function preloadWeaponBtnArt(table) {
     // Weapon_*/Bullet_*/Icon* groups load with no table edit.
     discoverArtGroups(doc, 'Weapon_Catalog.svg');
     if (iconDoc) discoverArtGroups(iconDoc, 'Icon_Catalog.svg');
-    const ids = Object.keys(table);
+    _docs = { doc, defs, iconDoc, iconDefs };
+  })();
+  return _load;
+}
+
+/** Bake one table row (weapon image variants + core + icon). Idempotent. */
+async function bakeWeaponRow(id, spec) {
+  if (!id || !spec || !spec.group || !_docs) return null;
+  if (_pendingRow.has(id)) return _pendingRow.get(id);
+  const p = (async () => {
+    const { doc, defs, iconDoc, iconDefs } = _docs;
+    const variants = spec.rpg
+      ? ['rpg-loaded', 'rpg-empty']
+      : spec.core
+        ? ['pyro-body']
+        : ['base'];
+    let frame = null;
+    let anyImg = false;
+    for (let v = 0; v < variants.length; v++) {
+      const key = id + ':' + variants[v];
+      const img = await rasterGroup(doc, defs, spec.group, variants[v]);
+      _images.set(key, img);
+      // Also index by art group so Editor artId / fire-pivot lookup hits.
+      if (spec.group && spec.group !== id) {
+        _images.set(spec.group + ':' + variants[v], img);
+      }
+      if (img) anyImg = true;
+      if (img && img._layout) frame = img._layout;
+    }
+    if (spec.core && frame) {
+      const states = ['ready', 'white'];
+      for (let s = 0; s < states.length; s++) {
+        const core = await rasterCoreLayer(
+          doc,
+          defs,
+          spec.group,
+          states[s],
+          spec.core,
+          frame
+        );
+        _images.set(id + ':core:' + states[s], core);
+      }
+    }
+    if (spec.icon) {
+      const iconSrc = iconDoc || doc;
+      const iconDefNode = iconDefs || defs;
+      // Legacy logical icon ids (Icon_Colt_1911) → real IconGun_* groups.
+      const realIcon = resolveDiscoveredGroupId(spec.icon) || spec.icon;
+      const icon = await rasterIcon(iconSrc, iconDefNode, realIcon);
+      _images.set('icon:' + id, icon);
+      _images.set('icon:' + spec.icon, icon);
+      _images.set('icon:' + realIcon, icon);
+      if (icon) anyImg = true;
+    }
+    if (!anyImg) _missingRow.add(id);
+    return anyImg ? id : null;
+  })().finally(() => _pendingRow.delete(id));
+  _pendingRow.set(id, p);
+  return p;
+}
+
+/** Discovered Weapon_* group not in the table (tank guns etc.), own id. */
+async function bakeDiscoveredWeapon(gid) {
+  if (!gid || !_docs || _missingRow.has(gid) || _pendingRow.has(gid)) return null;
+  if (_images.get(gid + ':base')) return gid;
+  const p = (async () => {
+    const img = await rasterGroup(_docs.doc, _docs.defs, gid, 'base');
+    if (img) _images.set(gid + ':base', img);
+    else _missingRow.add(gid);
+    return img ? gid : null;
+  })().finally(() => _pendingRow.delete(gid));
+  _pendingRow.set(gid, p);
+  return p;
+}
+
+/** Discovered icon group not bound to a table row, own id. */
+async function bakeDiscoveredIcon(gid) {
+  if (!gid || !_docs || !_docs.iconDoc) return null;
+  const key = 'icon:' + gid;
+  if (_images.get(key)) return gid;
+  const pendingKey = 'iconrow:' + gid;
+  if (_pendingRow.has(pendingKey)) return _pendingRow.get(pendingKey);
+  const p = (async () => {
+    const icon = await rasterIcon(_docs.iconDoc, _docs.iconDefs || _docs.defs, gid);
+    if (icon) _images.set(key, icon);
+    return icon ? gid : null;
+  })().finally(() => _pendingRow.delete(pendingKey));
+  _pendingRow.set(pendingKey, p);
+  return p;
+}
+
+/** Bullet_* raster under its own proj key. */
+async function bakeProjectile(artId) {
+  if (!artId || !_docs) return null;
+  const key = 'proj:' + artId;
+  if (_images.has(key)) return artId;
+  const pendingKey = 'projrow:' + artId;
+  if (_pendingRow.has(pendingKey)) return _pendingRow.get(pendingKey);
+  const p = (async () => {
+    const img = await rasterProjectile(_docs.doc, _docs.defs, artId);
+    _images.set(key, img);
+    return img ? artId : null;
+  })().finally(() => _pendingRow.delete(pendingKey));
+  _pendingRow.set(pendingKey, p);
+  return p;
+}
+
+/**
+ * Fire-and-forget on-demand bake behind every getter miss. Resolves which
+ * table row (if any) owns the asked id, then bakes it; discovered group /
+ * icon / bullet ids bake under their own keys. Unknown ids are remembered
+ * so repeated draws never re-bake.
+ */
+export function ensureWeaponBtnArt(weaponId) {
+  if (!weaponId) return;
+  const table = _rowTable;
+  const run = (async () => {
+    await loadWeaponDocs();
+    if (!_docs) return;
+    const raw = String(weaponId);
+    const aliasId = artKey(raw);
+    const spec =
+      (table && (table[aliasId] || table[raw])) || null;
+    if (spec) {
+      const rowId = table[aliasId] ? aliasId : raw;
+      if (!_missingRow.has(rowId)) await bakeWeaponRow(rowId, spec);
+      return;
+    }
+    if (/^Weapon_/i.test(raw)) {
+      await bakeDiscoveredWeapon(raw);
+      return;
+    }
+    // No table registered yet: stay silent (a later preload may register
+    // the row) — only a KNOWN table that lacks the id marks it missing.
+    if (!table || _missingRow.has(raw)) return;
+    _missingRow.add(raw);
+  })().catch(() => {});
+  return run;
+}
+
+/** Fire-and-forget on-demand bake for a projectile art id. */
+export function ensureProjectileArt(artId) {
+  if (!artId) return;
+  (async () => {
+    await loadWeaponDocs();
+    if (_docs) await bakeProjectile(artId);
+  })().catch(() => {});
+}
+
+/** Fire-and-forget on-demand bake for an icon group id. */
+export function ensureWeaponIconArt(iconId) {
+  if (!iconId) return;
+  (async () => {
+    await loadWeaponDocs();
+    if (_docs) await bakeDiscoveredIcon(iconId);
+  })().catch(() => {});
+}
+
+/**
+ * @param {Record<string, { group: string, core?: string|null, rpg?: boolean }>} table
+ * @param {string[]|null} [manifestIds] weapon ids to warm (exact set, may be
+ *   empty); omitted/null = legacy bake-all (table rows + discovered groups
+ *   + bullets). Discovered extras not in the table bake on demand.
+ */
+export function preloadWeaponBtnArt(table, manifestIds) {
+  _rowTable = table || _rowTable;
+  return (async () => {
+    await loadWeaponDocs();
+    if (!_docs) return;
+    const { doc, iconDoc } = _docs;
+    if (Array.isArray(manifestIds)) {
+      for (let i = 0; i < manifestIds.length; i++) {
+        const mid = manifestIds[i];
+        const spec = table && table[mid];
+        if (spec) await bakeWeaponRow(mid, spec);
+        else if (/^Bullet_/i.test(String(mid))) await bakeProjectile(mid);
+        else if (/^Weapon_/i.test(String(mid))) await bakeDiscoveredWeapon(mid);
+      }
+      return;
+    }
+    const ids = Object.keys(table || {});
     for (let i = 0; i < ids.length; i++) {
       const id = ids[i];
       const spec = table[id];
       if (!spec || !spec.group) continue;
-      const variants = spec.rpg
-        ? ['rpg-loaded', 'rpg-empty']
-        : spec.core
-          ? ['pyro-body']
-          : ['base'];
-      let frame = null;
-      for (let v = 0; v < variants.length; v++) {
-        const key = id + ':' + variants[v];
-        const img = await rasterGroup(doc, defs, spec.group, variants[v]);
-        _images.set(key, img);
-        // Also index by art group so Editor artId / fire-pivot lookup hits.
-        if (spec.group && spec.group !== id) {
-          _images.set(spec.group + ':' + variants[v], img);
-        }
-        if (img && img._layout) frame = img._layout;
-      }
-      if (spec.core && frame) {
-        const states = ['ready', 'white'];
-        for (let s = 0; s < states.length; s++) {
-          const core = await rasterCoreLayer(
-            doc,
-            defs,
-            spec.group,
-            states[s],
-            spec.core,
-            frame
-          );
-          _images.set(id + ':core:' + states[s], core);
-        }
-      }
-      if (spec.icon) {
-        const iconSrc = iconDoc || doc;
-        const iconDefNode = iconDefs || defs;
-        // Legacy logical icon ids (Icon_Colt_1911) → real IconGun_* groups.
-        const realIcon = resolveDiscoveredGroupId(spec.icon) || spec.icon;
-        const icon = await rasterIcon(iconSrc, iconDefNode, realIcon);
-        _images.set('icon:' + id, icon);
-        _images.set('icon:' + spec.icon, icon);
-        _images.set('icon:' + realIcon, icon);
-      }
+      await bakeWeaponRow(id, spec);
     }
     // Discovered Weapon_* groups not in the table (new guns/tank guns):
     // raster under their own group id so authored artId resolves directly.
@@ -801,33 +956,29 @@ export function preloadWeaponBtnArt(table) {
     for (let w = 0; w < weaponGroups.length; w++) {
       const gid = weaponGroups[w];
       if (!/^Weapon_/i.test(gid)) continue;
-      if (_images.get(gid + ':base')) continue;
-      const img = await rasterGroup(doc, defs, gid, 'base');
-      if (img) _images.set(gid + ':base', img);
+      await bakeDiscoveredWeapon(gid);
     }
     // Discovered icons not bound to a table row (new Icon*/IconSkill_*).
     if (iconDoc) {
       const iconGroups = listDiscoveredGroups('Icon_Catalog.svg');
       for (let w = 0; w < iconGroups.length; w++) {
-        const gid = iconGroups[w];
-        if (_images.get('icon:' + gid)) continue;
-        const icon = await rasterIcon(iconDoc, iconDefs || defs, gid);
-        if (icon) _images.set('icon:' + gid, icon);
+        await bakeDiscoveredIcon(iconGroups[w]);
       }
     }
     // Bullet_* arts: discovered set first, legacy closed set as alias fallback.
     const bulletIds = listBulletArtIds();
     for (let b = 0; b < bulletIds.length; b++) {
-      const artId = bulletIds[b];
-      const img = await rasterProjectile(doc, defs, artId);
-      _images.set('proj:' + artId, img);
+      await bakeProjectile(bulletIds[b]);
     }
   })();
-  return _load;
 }
 
 export function getWeaponBtnImage(weaponId, variant) {
-  return _images.get(artKey(weaponId) + ':' + variant) || null;
+  const img = _images.get(artKey(weaponId) + ':' + variant) || null;
+  // Lazy fallback: row/group not warmed by the match manifest — bake on
+  // first use; caller draws its no-art fallback this frame.
+  if (!img) ensureWeaponBtnArt(weaponId);
+  return img;
 }
 
 /** Gimmick barrel sidecar image (recoil layer) or null when not authored. */
@@ -859,15 +1010,22 @@ export function getWeaponFirePivot(weaponId) {
     const img = _images.get(String(weaponId) + ':' + keys[i]);
     if (img && img._firePivot) return img._firePivot;
   }
+  // Not baked yet (manifest miss) — kick the row bake; muzzle falls back
+  // to the unit-origin pivot until the raster lands.
+  ensureWeaponBtnArt(weaponId);
   return null;
 }
 
 export function getWeaponCoreImage(weaponId, state) {
-  return _images.get(artKey(weaponId) + ':core:' + state) || null;
+  const img = _images.get(artKey(weaponId) + ':core:' + state) || null;
+  if (!img) ensureWeaponBtnArt(weaponId);
+  return img;
 }
 
 export function getProjectileArt(artId) {
-  return _images.get('proj:' + artId) || null;
+  const img = _images.get('proj:' + artId) || null;
+  if (!img) ensureProjectileArt(artId);
+  return img;
 }
 
 /** Raster of a mapped Icon_* group, or null until preload finishes. */
@@ -875,12 +1033,16 @@ export function getWeaponIconImage(weaponOrItemId, iconId) {
   if (iconId) {
     const byIcon = _images.get('icon:' + iconId);
     if (byIcon) return byIcon;
+    // Lazy fallback: explicit icon group not warmed yet.
+    ensureWeaponIconArt(iconId);
+    // Row-owned icon (table spec.icon) bakes with its weapon row below.
   }
-  return (
+  const found =
     _images.get('icon:' + artKey(weaponOrItemId)) ||
     (weaponOrItemId ? _images.get('icon:' + weaponOrItemId) : null) ||
-    null
-  );
+    null;
+  if (!found) ensureWeaponBtnArt(weaponOrItemId);
+  return found;
 }
 
 /** Data URL for a mapped Icon_* group, or null. Optional iconId overrides weapon map. */

@@ -20,8 +20,9 @@ import {
   getWeaponBtnImage,
   getWeaponBtnLayout,
 } from './weaponBtnArt.js';
-import { blockTurretWorldPoints, drawBlockHull, preloadBlockArt } from './blockArt.js';
-preloadBlockArt();
+import { blockTurretWorldPoints, drawBlockHull, ensureBlockArt } from './blockArt.js';
+// No import-time bake: block bitmaps warm from the match manifest at load
+// and bake on demand at first draw (drawBlockHull miss → ensureBlockArt).
 import { drawVehicleArt, getVehicleAnchors } from './vehicleArt.js';
 import {
   vehicleAnchorWorld,
@@ -36,17 +37,100 @@ import {
 } from './artPool.js';
 
 /**
+ * Render interpolation state swap. The sim advances at a fixed 30Hz while
+ * displays refresh faster, so drawing raw sim positions steps every other
+ * frame (judder) even when steps cost ~0ms. Classic prev/curr blending:
+ * each mover remembers its sim position at the previous step (_px,_py;
+ * _lx,_ly = last seen sim position, used to detect the step boundary) and
+ * the drawn position (_rx,_ry) is lerp(prev, curr, alpha) where alpha is
+ * the fraction of the current step already elapsed. First sighting and
+ * teleports (prev→curr jump >96px, e.g. spawns/seat snaps) draw exactly
+ * at the sim position. Cost: one step of visual latency, inherent to
+ * interpolation.
+ */
+const INTERP_SNAP_DIST2 = 96 * 96;
+function interpBlendPos(e, alpha) {
+  if (!(alpha >= 0)) alpha = 1;
+  if (alpha > 1) alpha = 1;
+  if (!e._rInit) {
+    e._px = e.x;
+    e._py = e.y;
+    e._lx = e.x;
+    e._ly = e.y;
+    e._rx = e.x;
+    e._ry = e.y;
+    e._rInit = true;
+    return;
+  }
+  if (e.x !== e._lx || e.y !== e._ly) {
+    e._px = e._lx;
+    e._py = e._ly;
+    e._lx = e.x;
+    e._ly = e.y;
+  }
+  const dx = e.x - e._px;
+  const dy = e.y - e._py;
+  if (dx * dx + dy * dy > INTERP_SNAP_DIST2) {
+    e._px = e.x;
+    e._py = e.y;
+  }
+  e._rx = e._px + (e.x - e._px) * alpha;
+  e._ry = e._py + (e.y - e._py) * alpha;
+}
+
+/** Swap movers to their blended draw position. Returns the swapped list. */
+function beginRenderInterp(match, alpha) {
+  const swapped = [];
+  if (!match) return swapped;
+  const doAll = (list) => {
+    if (!list) return;
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (!e || !e.active) continue;
+      interpBlendPos(e, alpha);
+      swapped.push([e, e.x, e.y]);
+      e.x = e._rx;
+      e.y = e._ry;
+    }
+  };
+  doAll(match.pools && match.pools.units);
+  doAll(match.pools && match.pools.projectiles);
+  doAll(match.pools && match.pools.drops);
+  doAll(match.vehicles);
+  return swapped;
+}
+
+function endRenderInterp(match, swapped) {
+  for (let i = 0; i < swapped.length; i++) {
+    const s = swapped[i];
+    s[0].x = s[1];
+    s[0].y = s[2];
+  }
+}
+
+/**
  * World + units + projectiles + blocks + drops + place ghost.
  * @param {number} [dpr=1] devicePixelRatio scale — must match drawPlaying buffer.
  * @param {number} [viewCssW] CSS viewport width for night overlay
  * @param {number} [viewCssH] CSS viewport height for night overlay
  */
-export function renderWorld(ctx, world, camera, match, dpr = 1, viewCssW, viewCssH) {
+export function renderWorld(ctx, world, camera, match, dpr = 1, viewCssW, viewCssH, alpha) {
   if (!world) return;
   const zoom = camera && camera.zoom > 0 ? camera.zoom : 1;
   const scale = (dpr > 0 ? dpr : 1) * zoom;
   const camX = camera && Number.isFinite(camera.x) ? camera.x : 0;
   const camY = camera && Number.isFinite(camera.y) ? camera.y : 0;
+  // Viewport culling rect (world px, expanded so art that overhangs its
+  // footprint — light sidecars, hull overdraw — is never clipped at edges).
+  const viewCssW2 = viewCssW > 0 ? viewCssW : ctx.canvas.width / Math.max(1, dpr || 1);
+  const viewCssH2 = viewCssH > 0 ? viewCssH : ctx.canvas.height / Math.max(1, dpr || 1);
+  const cullMargin = 256;
+  const view = {
+    x0: camX - cullMargin,
+    y0: camY - cullMargin,
+    x1: camX + viewCssW2 / zoom + cullMargin,
+    y1: camY + viewCssH2 / zoom + cullMargin,
+  };
 
   ctx.save();
   // Compose DPR + camera: world unit → device pixels (do not wipe DPR).
@@ -112,17 +196,22 @@ export function renderWorld(ctx, world, camera, match, dpr = 1, viewCssW, viewCs
     else drawBaseChunk(ctx, match.baseChunk, zoom);
     drawBlockBorders(ctx, match.blocks, zoom);
     drawBlockHealRanges(ctx, match.blocks);
-    drawVehicles(ctx, match.vehicles, zoom, match);
-    drawDrops(ctx, match.pools && match.pools.drops, zoom);
-    drawUnits(ctx, match.pools && match.pools.units, zoom, match);
+    // Render interpolation: swap each mover's sim position for the blended
+    // one while it (and riders read through it) draw, restore right after —
+    // the same save/restore pattern drawSeatedDriver already uses.
+    const interp = beginRenderInterp(match, alpha);
+    drawVehicles(ctx, match.vehicles, zoom, match, view);
+    drawDrops(ctx, match.pools && match.pools.drops, zoom, view);
+    drawUnits(ctx, match.pools && match.pools.units, zoom, match, view);
     // Blocks above units: block art overhangs its collider as background,
     // and units collide with blockers so they can never overlap underneath.
-    drawBlockBodies(ctx, match.blocks, zoom, match);
-    drawTurretGuns(ctx, match.blocks);
+    drawBlockBodies(ctx, match.blocks, zoom, match, view);
+    drawTurretGuns(ctx, match.blocks, view);
     drawPlaceGhost(ctx, match.placeGhost, zoom);
-    drawMeleeVfx(ctx, match.meleeVfx, zoom);
-    drawExplosionVfx(ctx, match.explosionVfx, zoom);
-    drawProjectiles(ctx, match.pools, zoom, match);
+    drawMeleeVfx(ctx, match.meleeVfx, zoom, view);
+    drawExplosionVfx(ctx, match.explosionVfx, zoom, view);
+    drawProjectiles(ctx, match.pools, zoom, match, view);
+    endRenderInterp(match, interp);
     drawBeams(ctx, match.beams);
     drawBlockHpBars(ctx, match);
   }
@@ -143,6 +232,19 @@ export function renderWorld(ctx, world, camera, match, dpr = 1, viewCssW, viewCs
       ctx.restore();
     }
   }
+}
+
+/** True when a world rect (x/y top-left) overlaps the expanded view rect. */
+function rectInView(view, x, y, w, h) {
+  if (!view) return true;
+  return x + w >= view.x0 && x <= view.x1 && y + h >= view.y0 && y <= view.y1;
+}
+
+/** True when a world point (plus pad radius) overlaps the view rect. */
+function pointInView(view, x, y, pad) {
+  if (!view) return true;
+  const r = pad || 0;
+  return x + r >= view.x0 && x - r <= view.x1 && y + r >= view.y0 && y - r <= view.y1;
 }
 
 function rectsShareEdge(a, b) {
@@ -422,11 +524,12 @@ function drawBlockBorders(ctx, blocks, zoom) {
   }
 }
 
-function drawBlockBodies(ctx, blocks, zoom, match) {
+function drawBlockBodies(ctx, blocks, zoom, match, view) {
   if (!blocks) return;
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     if (!b || !b.alive) continue;
+    if (!rectInView(view, b.x, b.y, b.w, b.h)) continue;
     ctx.globalAlpha = b.isOpen ? 0.35 : 1;
     let drew = false;
     b._structureBakedGuns = false;
@@ -478,12 +581,13 @@ function drawBlockBodies(ctx, blocks, zoom, match) {
     }
     if (!drew) {
       b._drewPoolComposite = false;
-      // Never paint empty color when artId is set — wait for BlockArt preload.
+      // Never paint empty color when artId is set — wait for the lazy bake
+      // (drawBlockHull already kicked ensureBlockArt on its cache miss).
       if (!b.artId) {
         ctx.fillStyle = b.color || (b.isDefeatCondition ? '#c4a35a' : '#8a8a8a');
         ctx.fillRect(b.x, b.y, b.w, b.h);
       } else {
-        preloadBlockArt();
+        ensureBlockArt(b.artId);
       }
     }
     // Soft multiply tint when author set a non-default color on the placeable.
@@ -493,8 +597,8 @@ function drawBlockBodies(ctx, blocks, zoom, match) {
     ctx.globalAlpha = 1;
 
     // Stock badge: sum of every GENERATE_RESOURCE skill owned by this block
-    // (per-skill pools), falling back to the legacy genStock pool.
-    const stockTotal = blockGenStockTotal(match, b) || (b.isGen ? b.genStock || 0 : 0);
+    // (per-skill pools).
+    const stockTotal = blockGenStockTotal(match, b);
     if (stockTotal > 0) {
       ctx.fillStyle = '#fff';
       ctx.font = `${12 / zoom}px sans-serif`;
@@ -504,11 +608,12 @@ function drawBlockBodies(ctx, blocks, zoom, match) {
   }
 }
 
-function drawTurretGuns(ctx, blocks) {
+function drawTurretGuns(ctx, blocks, view) {
   if (!blocks) return;
   for (let i = 0; i < blocks.length; i++) {
     const b = blocks[i];
     if (!b || !b.alive) continue;
+    if (!rectInView(view, b.x, b.y, b.w, b.h)) continue;
     const armed =
       b.weaponId ||
       (Array.isArray(b.weaponMounts) &&
@@ -591,11 +696,12 @@ function drawBlockHealRanges(ctx, blocks) {
   }
 }
 
-function drawDrops(ctx, drops, zoom) {
+function drawDrops(ctx, drops, zoom, view) {
   if (!drops) return;
   for (let i = 0; i < drops.length; i++) {
     const d = drops[i];
     if (!d.active) continue;
+    if (!pointInView(view, d.x, d.y, d.radius > 0 ? d.radius : 8)) continue;
     const r = d.radius > 0 ? d.radius : 8;
     ctx.fillStyle = '#d4c070';
     ctx.fillRect(d.x - r, d.y - r, r * 2, r * 2);
@@ -693,11 +799,12 @@ function drawSeatedDriver(ctx, match, vehicle, zoom) {
   u.hiddenInVehicle = ohide;
 }
 
-function drawVehicles(ctx, vehicles, zoom, match) {
+function drawVehicles(ctx, vehicles, zoom, match, view) {
   if (!vehicles || !vehicles.length) return;
   for (let i = 0; i < vehicles.length; i++) {
     const v = vehicles[i];
     if (!v || !v.active) continue;
+    if (!pointInView(view, v.x, v.y, 96)) continue;
     // Layer order: hull → seated unit → turrets (all share visual facing).
     // Empty artId → color swatch only (no Vehicle_ArmorCar invent).
     const state = vehicleVisualState(v);
@@ -746,11 +853,12 @@ function drawPlaceGhost(ctx, ghost, zoom) {
   }
 }
 
-function drawUnits(ctx, units, zoom, match) {
+function drawUnits(ctx, units, zoom, match, view) {
   if (!units) return;
   for (let i = 0; i < units.length; i++) {
     const u = units[i];
     if (!u.active) continue;
+    if (!pointInView(view, u.x, u.y, (u.radius > 0 ? u.radius : 16) + 48)) continue;
     // Driver body hidden inside vehicle (still exists for HP / team).
     if (u.hiddenInVehicle && !u.vehicleTween) continue;
 
@@ -805,10 +913,11 @@ function drawUnits(ctx, units, zoom, match) {
   }
 }
 
-function drawMeleeVfx(ctx, list, zoom) {
+function drawMeleeVfx(ctx, list, zoom, view) {
   if (!list || !list.length) return;
   for (let i = 0; i < list.length; i++) {
     const fx = list[i];
+    if (!pointInView(view, fx.x, fx.y, fx.size || 64)) continue;
     const t = Math.max(0, fx.life / (fx.maxLife || 0.14));
     const size = (fx.size || L3_SIZE * 0.7) * (0.55 + 0.45 * t);
     ctx.save();
@@ -830,10 +939,11 @@ function drawMeleeVfx(ctx, list, zoom) {
 }
 
 /** Red AoE ring at explosion impact — fades with life (mirrors meleeVfx spirit). */
-function drawExplosionVfx(ctx, list, zoom) {
+function drawExplosionVfx(ctx, list, zoom, view) {
   if (!list || !list.length) return;
   for (let i = 0; i < list.length; i++) {
     const fx = list[i];
+    if (!pointInView(view, fx.x, fx.y, fx.radius || 64)) continue;
     const maxLife = fx.maxLife || 0.35;
     const t = Math.max(0, fx.life / maxLife);
     const rad = fx.radius || L3_SIZE;
@@ -883,7 +993,7 @@ function applyEntityTint(ctx, cx, cy, halfExtent, color) {
   ctx.restore();
 }
 
-function drawProjectiles(ctx, pools, zoom, match) {
+function drawProjectiles(ctx, pools, zoom, match, view) {
   const projectiles = pools && pools.projectiles;
   if (!projectiles) return;
   const z = zoom > 0 ? zoom : 1;
@@ -897,6 +1007,7 @@ function drawProjectiles(ctx, pools, zoom, match) {
   for (let i = 0; i < n; i++) {
     const p = projectiles[i];
     if (!p || !p.active) continue;
+    if (!pointInView(view, p.x, p.y, 32)) continue;
     // World-space length — do NOT scale() then divide lineWidth (that made ~0.2px strokes).
     const len = Math.max(10, (p.radius || 4) * 3.2);
     const aim =
@@ -910,7 +1021,12 @@ function drawProjectiles(ctx, pools, zoom, match) {
       ? bulletTint
       : playerTeam != null && p.team === playerTeam ? '#ffe08a' : '#ff8866';
     // Art from WeaponDef.bulletArtId on the projectile — not a weapon id whitelist.
-    if (p.bulletArtId) {
+    // Tracer-named rounds (Bullet_Tracer_*) render as velocity streak lines:
+    // at 1000-4400 px/s and burst fire rates, baked sprites overlap into
+    // clumps. Other authored art (e.g. Bullet_Rpg, slow enough to read)
+    // keeps its baked image.
+    const isTracerArt = p.bulletArtId && /tracer/i.test(p.bulletArtId);
+    if (p.bulletArtId && !isTracerArt) {
       const shot = getProjectileArt(p.bulletArtId);
       const lay = shot && shot._layout;
       if (shot && lay && lay.w > 0 && lay.h > 0) {
@@ -931,15 +1047,25 @@ function drawProjectiles(ctx, pools, zoom, match) {
       }
     }
 
+    // Tracer streaks extend with speed so 2048+ px/s rounds read as a line,
+    // not a dot: length ≈ one 30Hz step of travel, capped so the line never
+    // spans the whole flight. Plain projectiles keep the short tick+tip.
+    const streak =
+      isTracerArt && (p.vx || p.vy)
+        ? Math.min(420, Math.max(len, Math.hypot(p.vx || 0, p.vy || 0) / 30))
+        : len;
+    const streakHalf = streak * 0.5;
     ctx.save();
     ctx.strokeStyle = color;
     ctx.fillStyle = color;
     ctx.lineWidth = strokeW;
     ctx.lineCap = 'round';
+    ctx.globalAlpha = isTracerArt ? 0.85 : 1;
     ctx.beginPath();
-    ctx.moveTo(p.x - cos * half, p.y - sin * half);
-    ctx.lineTo(p.x + cos * half, p.y + sin * half);
+    ctx.moveTo(p.x - cos * streakHalf, p.y - sin * streakHalf);
+    ctx.lineTo(p.x + cos * streakHalf, p.y + sin * streakHalf);
     ctx.stroke();
+    ctx.globalAlpha = 1;
     // Tip dot — easier to spot at high bullet speeds.
     ctx.beginPath();
     ctx.arc(p.x + cos * half, p.y + sin * half, Math.max(2, strokeW * 0.85), 0, Math.PI * 2);

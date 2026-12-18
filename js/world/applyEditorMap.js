@@ -16,7 +16,6 @@ import {
 import { GAME_PACK } from '../defs/gamePack.js';
 import {
   getDayConfig,
-  WEAPON_UPGRADES,
   clearPlayItemOverlay,
   installPlayItemOverlay,
   installPlayUnitOverlay,
@@ -463,6 +462,13 @@ export function installEditorAreas(match, doc) {
       open: a.open !== false,
       fromEditor: true,
       label: a.label || a.id || '',
+      // Area orders (EnterArea + MoveTo) authored in the Editor must reach
+      // the sim; areas without these fields behave as plain zones.
+      condition: a.condition || '',
+      action: a.action || '',
+      team: a.team,
+      teams: Array.isArray(a.teams) ? a.teams.slice() : undefined,
+      target: a.target || '',
     });
   }
   match.mapAreas = mapped;
@@ -509,7 +515,6 @@ export function materializePlacedObjects(match, doc) {
         : blockDef.team != null
           ? blockDef.team
           : playerTeamId(match, packTeams) || firstTeamId(doc, packTeams);
-    // Gen/Factory → Skills already migrated on doc.items via migrateLegacyGenFactoryToSkills.
     const block = createPlacedBlock(match, itemId, gx, gy, blockDef, { team });
     if (placedOv.hpOverride != null) {
       block.hp = Math.max(1, placedOv.hpOverride | 0);
@@ -690,100 +695,6 @@ export function materializePlacedUnits(match, doc) {
 }
 
 /**
- * One-shot: legacy isGen/generatorList / isFactory → Skill entries + skills[].
- * Keeps flags for UI compat; runtime prefers skill Generate/Produce ticks.
- */
-function migrateLegacyGenFactoryToSkills(doc) {
-  if (!doc || !doc.items) return;
-  if (!doc.skills || typeof doc.skills !== 'object') doc.skills = {};
-  const keys = Object.keys(doc.items);
-  for (let i = 0; i < keys.length; i++) {
-    const rec = doc.items[keys[i]];
-    if (!rec || rec.pending) continue;
-    if (!Array.isArray(rec.skills)) {
-      rec.skills = rec.skillId ? [rec.skillId] : [];
-    }
-    if (rec.isGen || (Array.isArray(rec.generatorList) && rec.generatorList.length)) {
-      const sid = 'GEN_' + (rec.id || keys[i]);
-      if (!doc.skills[sid]) {
-        const first =
-          Array.isArray(rec.generatorList) && rec.generatorList[0]
-            ? rec.generatorList[0]
-            : rec.genRate || {};
-        doc.skills[sid] = {
-          id: sid,
-          label: (rec.label || rec.id || 'Gen') + ' Generate',
-          effectType: 'Generate',
-          activationMode: 'Passive',
-          defaultEnabled: true,
-          effect: {
-            type: 'GENERATE_RESOURCE',
-            rows: [
-              {
-                itemId: first.itemId || '',
-                amount: first.amount != null ? first.amount : 1,
-                intervalSec: first.intervalSec != null ? first.intervalSec : 30,
-              },
-            ],
-            // Legacy mirrors of row 0 for older readers.
-            itemId: first.itemId || '',
-            amount: first.amount != null ? first.amount : 1,
-            intervalSec: first.intervalSec != null ? first.intervalSec : 30,
-          },
-          cooldownSec: first.intervalSec != null ? first.intervalSec : 30,
-          power: first.amount != null ? first.amount : 1,
-        };
-      }
-      if (rec.skills.indexOf(sid) < 0) rec.skills.push(sid);
-    }
-    if (rec.isFactory) {
-      const sid = 'PROD_' + (rec.id || keys[i]);
-      if (!doc.skills[sid]) {
-        doc.skills[sid] = {
-          id: sid,
-          label: (rec.label || rec.id || 'Factory') + ' Produce',
-          effectType: 'Produce',
-          activationMode: 'Passive',
-          defaultEnabled: true,
-          effect: {
-            type: 'PRODUCE_UNIT',
-            unitId: '',
-            amount: 1,
-            intervalSec: 45,
-          },
-          cooldownSec: 45,
-          power: 1,
-        };
-      }
-      if (rec.skills.indexOf(sid) < 0) rec.skills.push(sid);
-      // Upgrade machine skill: converts the pack's known inputs at as-is speed
-      // (speedPct 0); the input→output pulse itself lives in rules.upgrades /
-      // pack weapon_upgrades — this skill only says what THIS machine can do.
-      const upgSid = 'UPGD_' + (rec.id || keys[i]);
-      if (!doc.skills[upgSid]) {
-        const packRows = Object.keys(WEAPON_UPGRADES || {}).map((inputId) => ({
-          itemId: inputId,
-          outputId: WEAPON_UPGRADES[inputId].resultWeaponId || '',
-          timeSec: Number(WEAPON_UPGRADES[inputId].upgradeTimeSec) || 15,
-          speedPct: 0,
-        }));
-        doc.skills[upgSid] = {
-          id: upgSid,
-          label: (rec.label || rec.id || 'Factory') + ' Upgrade',
-          effectType: 'Upgrade',
-          activationMode: 'Passive',
-          defaultEnabled: true,
-          effect: { type: 'UPGRADE_ITEM', rows: packRows },
-          cooldownSec: 0,
-          power: 0,
-        };
-      }
-      if (rec.skills.indexOf(upgSid) < 0) rec.skills.push(upgSid);
-    }
-  }
-}
-
-/**
  * Apply editor map doc onto a loaded match (areas + placeholds).
  */
 export function applyEditorMapDoc(match, doc) {
@@ -833,8 +744,10 @@ export function applyEditorMapDoc(match, doc) {
   }
 
   // Host loadout Helmet/Vest/Shield live on doc.items — pack registry alone misses them.
+  // (No legacy skill migration here: attached skills in the doc are the
+  // truth — a Factory/Generator record with no Upgrade/Gen skill attached
+  // simply has no such panel in play.)
   if (ready.items && typeof ready.items === 'object') {
-    migrateLegacyGenFactoryToSkills(ready);
     installPlayItemOverlay(ready.items);
   } else {
     clearPlayItemOverlay();

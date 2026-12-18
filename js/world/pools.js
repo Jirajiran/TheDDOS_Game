@@ -32,6 +32,14 @@ function makeInactiveUnit(i) {
     y: 0,
     vx: 0,
     vy: 0,
+    /** Render interpolation — prev/last sim + blended draw position. */
+    _px: 0,
+    _py: 0,
+    _lx: 0,
+    _ly: 0,
+    _rx: 0,
+    _ry: 0,
+    _rInit: false,
     hp: 0,
     maxHp: 0,
     speed: 0,
@@ -331,4 +339,19 @@ export function deactivateUnit(u) {
   u.hotbarSwitchT = 0;
   u.hotbarFireLockT = 0;
   u.areaOrder = null;
+  // A recycled slot must not inherit its previous life: tactical group,
+  // vehicle seat, and editor-placement flags all reset here so every spawn
+  // path (wave / crafted / placed) starts from the same clean slate.
+  // (Wave spawns re-attach a group right after; placed units re-set
+  // fromEditorMap in applyEditorMap.)
+  u.groupId = -1;
+  u.pivotIndex = 0;
+  u.pathGoalX = 0;
+  u.pathGoalY = 0;
+  u.vehicleId = null;
+  u.hiddenInVehicle = false;
+  u.vehicleTween = null;
+  u._rInit = false;
+  u._effectiveArchetype = null;
+  u.fromEditorMap = false;
 }

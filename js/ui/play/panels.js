@@ -161,6 +161,47 @@ export function installPlayPanels(api) {
     for (let i = 0; i < kids.length; i++) kids[i].removeAttribute('id');
   }
   
+  /**
+   * Measure a slot panel's REAL frame box in the panel's local user space.
+   * Problem 1 root cause: slot art is NOT authored around local (0,0) —
+   * e.g. Panel_item_1's frame rects sit at x=404, y=633.6 (72x72), so the
+   * slot center is (440, 669.6). Drawing the icon at (-w/2, -h/2) put it at
+   * the SVG origin instead of inside the slot.
+   *
+   * Terminal frame edges = rect/circle/ellipse children, excluding our own
+   * overlays ([data-icon-overlay]/[data-slot-select]), number hosts, text
+   * and clip/mask defs. Measured once, cached on the panel (static art).
+   * Returns {x, y, w, h} or null when not measurable (hidden panel → caller
+   * falls back to the legacy centered-at-origin behavior).
+   */
+  api.slotFrameBox = function slotFrameBox(panel) {
+    if (!panel || !panel.getBBox) return null;
+    if (panel._slotFrameBox) return panel._slotFrameBox;
+    try {
+      const EXCLUDE =
+        '[data-icon-overlay],[data-slot-select],[data-icon-clip],[data-take-icon],[id^="NumberItem"],text,defs,clipPath,mask';
+      const shapes = panel.querySelectorAll('rect,circle,ellipse');
+      if (!shapes || !shapes.length) return null;
+      // Probe container in the PANEL's user space: clone each frame edge in,
+      // so getBBox() applies each child's own transform inside panel space.
+      const probe = document.createElementNS(SVG_NS, 'g');
+      for (let i = 0; i < shapes.length; i++) {
+        const s = shapes[i];
+        if (s.closest && s.closest(EXCLUDE)) continue;
+        probe.appendChild(s.cloneNode(true));
+      }
+      if (!probe.firstChild) return null;
+      panel.appendChild(probe);
+      const bb = probe.getBBox();
+      panel.removeChild(probe);
+      if (!bb || !(bb.width > 0) || !(bb.height > 0)) return null;
+      panel._slotFrameBox = { x: bb.x, y: bb.y, w: bb.width, h: bb.height };
+    } catch (_) {
+      return null;
+    }
+    return panel._slotFrameBox || null;
+  };
+
   api.ensureIconOverlay = function ensureIconOverlay(panel, color, show, iconSize, hitPad, imageHref, iconLayout) {
     if (!panel) return;
     const size = iconSize > 0 ? iconSize : SLOT_ICON;
@@ -202,11 +243,28 @@ export function installPlayPanels(api) {
       image.setAttribute('preserveAspectRatio', 'xMidYMid meet');
       g.appendChild(image);
     }
+    // Problem 1 fix: never assume the slot center is local (0,0). Measure
+    // the slot's real frame box; center the rect, image and clip rect on
+    // (slotCx, slotCy) using the box's center, then fit the icon to the
+    // slot's inner area (fitScale against slotW/slotH minus padding).
+    const fb = api.slotFrameBox(panel);
+    const cx = fb ? fb.x + fb.w / 2 : 0;
+    const cy = fb ? fb.y + fb.h / 2 : 0;
+    const fitW = fb ? fb.w : size;
+    const fitH = fb ? fb.h : size;
+    // Padding inside the slot frame for the pad rect / image fit.
+    const pad = fb ? Math.max(2, Math.min(4, fitW * 0.1, fitH * 0.1)) : 0;
     if (rect) {
-      rect.setAttribute('x', String(-half));
-      rect.setAttribute('y', String(-half));
-      rect.setAttribute('width', String(size));
-      rect.setAttribute('height', String(size));
+      const rw = fitW - pad * 2;
+      const rh = fitH - pad * 2;
+      // Pad rect covers the slot frame (like the authored frame rect),
+      // so the pad box itself is anchored at the slot box top-left.
+      const rx = fb ? fb.x : -rw / 2;
+      const ry = fb ? fb.y : -rh / 2;
+      rect.setAttribute('x', String(rx));
+      rect.setAttribute('y', String(ry));
+      rect.setAttribute('width', String(rw));
+      rect.setAttribute('height', String(rh));
       rect.setAttribute('fill', imageHref ? 'none' : color || '#4a5a6a');
       rect.setAttribute('stroke', imageHref ? 'none' : '#101820');
       rect.setAttribute('pointer-events', imageHref ? 'none' : 'auto');
@@ -219,12 +277,14 @@ export function installPlayPanels(api) {
       let iw = size;
       let ih = size;
       if (box) {
-        const fit = Math.min(size / box.w, size / box.h);
+        const fit = Math.min((fitW - pad * 2) / box.w, (fitH - pad * 2) / box.h);
         iw = box.w * fit;
         ih = box.h * fit;
       }
-      image.setAttribute('x', String(-iw / 2));
-      image.setAttribute('y', String(-ih / 2));
+      // Position the image so its CENTER lands on the slot center (cx, cy)
+      // — not at (-iw/2, -ih/2).
+      image.setAttribute('x', String(cx - iw / 2));
+      image.setAttribute('y', String(cy - ih / 2));
       image.setAttribute('width', String(iw));
       image.setAttribute('height', String(ih));
       image.setAttribute('preserveAspectRatio', 'xMidYMid meet');
@@ -240,16 +300,42 @@ export function installPlayPanels(api) {
           clip.setAttribute('id', clipId);
           clip.setAttribute('data-icon-clip', '1');
           const cr = document.createElementNS(SVG_NS, 'rect');
-          cr.setAttribute('x', String(-half));
-          cr.setAttribute('y', String(-half));
-          cr.setAttribute('width', String(size));
-          cr.setAttribute('height', String(size));
+          // Clip rect matches the slot's real box: center at (cx, cy) with
+          // the slot's w/h (clipPath userSpaceOnUse coordinates are in the
+          // referencing element's user space, i.e. the panel's).
+          const clipX = fb ? fb.x : -half;
+          const clipY = fb ? fb.y : -half;
+          cr.setAttribute('x', String(clipX));
+          cr.setAttribute('y', String(clipY));
+          cr.setAttribute('width', String(fitW));
+          cr.setAttribute('height', String(fitH));
           clip.appendChild(cr);
           defs.appendChild(clip);
           g.setAttribute('data-icon-clip-id', clipId);
         }
       }
+      // Update the clip rect to the (possibly newly measured) slot box.
       const clipId = g.getAttribute('data-icon-clip-id');
+      if (clipId) {
+        let clipEl = null;
+        if (panel.closest && panel.closest('svg')) {
+          clipEl = panel.closest('svg').getElementById(clipId);
+        }
+        if (!clipEl && typeof document !== 'undefined') clipEl = document.getElementById(clipId);
+        if (clipEl) {
+          let cr = clipEl.querySelector('rect');
+          if (!cr) {
+            cr = document.createElementNS(SVG_NS, 'rect');
+            clipEl.appendChild(cr);
+          }
+          const clipX = fb ? fb.x : -half;
+          const clipY = fb ? fb.y : -half;
+          cr.setAttribute('x', String(clipX));
+          cr.setAttribute('y', String(clipY));
+          cr.setAttribute('width', String(fitW));
+          cr.setAttribute('height', String(fitH));
+        }
+      }
       if (imageHref && clipId) {
         // clipPath units are userSpaceOnUse of the element referencing it;
         // the overlay <g> sits in the slot's local (centered) space.
@@ -282,16 +368,23 @@ export function installPlayPanels(api) {
       g.setAttribute('data-slot-select', '1');
       g.setAttribute('pointer-events', 'none');
       const rect = document.createElementNS(SVG_NS, 'rect');
-      const half = SLOT_BODY / 2;
-      rect.setAttribute('x', String(-half));
-      rect.setAttribute('y', String(-half));
-      rect.setAttribute('width', String(SLOT_BODY));
-      rect.setAttribute('height', String(SLOT_BODY));
       rect.setAttribute('fill', 'none');
       rect.setAttribute('stroke', '#ffe08a');
       rect.setAttribute('stroke-width', '3');
       g.appendChild(rect);
       panel.appendChild(g);
+    }
+    // Selection ring centered on the slot's real frame center, not (0,0).
+    const rect = g.querySelector('rect');
+    if (rect) {
+      const fb = api.slotFrameBox(panel);
+      const cx = fb ? fb.x + fb.w / 2 : 0;
+      const cy = fb ? fb.y + fb.h / 2 : 0;
+      const half = Math.min(SLOT_BODY, fb ? Math.min(fb.w, fb.h) : SLOT_BODY) / 2;
+      rect.setAttribute('x', String(cx - half));
+      rect.setAttribute('y', String(cy - half));
+      rect.setAttribute('width', String(half * 2));
+      rect.setAttribute('height', String(half * 2));
     }
     api.setVisible(g, !!selected);
   }
@@ -527,6 +620,34 @@ export function installPlayPanels(api) {
       const fill = btn.querySelector('use');
       if (fill) fill.setAttribute('data-take-fill', '1');
     }
+    // Measure the button's real frame box (terminal rect/circle/ellipse edges)
+    // so we don't assume the button's local origin is (0,0).
+    // Reuse the same clone-probe-getBBox pattern from slotFrameBox.
+    function elementFrameBox(el) {
+      if (!el || !el.querySelectorAll) return null;
+      try {
+        const shapes = el.querySelectorAll('rect,circle,ellipse');
+        if (!shapes.length) return null;
+        const probe = el.ownerDocument.createElementNS('http://www.w3.org/2000/svg', 'g');
+        for (let i = 0; i < shapes.length; i++) {
+          const s = shapes[i];
+          // Exclude our own future overlay ids if present
+          if (s.closest && s.closest('[data-take-icon]')) continue;
+          probe.appendChild(s.cloneNode(true));
+        }
+        if (!probe.firstChild) return null;
+        el.appendChild(probe);
+        const bb = probe.getBBox();
+        el.removeChild(probe);
+        if (!bb || !(bb.width > 0) || !(bb.height > 0)) return null;
+        return { x: bb.x, y: bb.y, w: bb.width, h: bb.height };
+      } catch (_) {
+        return null;
+      }
+    }
+    const fb = elementFrameBox(btn);
+    const iconSize = 32; // small icon size inside TAKE buttons
+    const half = iconSize / 2;
     if (icon === 'weapon' && !btn.querySelector('[data-take-icon="weapon"]')) {
       const src = api.$('Icon_Weapon');
       if (src) {
@@ -542,16 +663,33 @@ export function installPlayPanels(api) {
       g.setAttribute('data-take-icon', icon);
       g.setAttribute('pointer-events', 'none');
       g.style.pointerEvents = 'none';
-      const rect = document.createElementNS(SVG_NS, 'rect');
-      rect.setAttribute('x', '-16');
-      rect.setAttribute('y', '-18');
-      rect.setAttribute('width', '32');
-      rect.setAttribute('height', '32');
-      rect.setAttribute('rx', '4');
-      rect.setAttribute('fill', RESOURCE_COLORS[icon]);
-      rect.setAttribute('stroke', '#101820');
-      rect.setAttribute('stroke-width', '2');
-      g.appendChild(rect);
+      // Center the icon rect inside the button's real frame, not at (0,0).
+      if (fb) {
+        const rx = fb.x + (fb.w - iconSize) / 2;
+        const ry = fb.y + (fb.h - iconSize) / 2;
+        const rect = document.createElementNS(SVG_NS, 'rect');
+        rect.setAttribute('x', String(rx));
+        rect.setAttribute('y', String(ry));
+        rect.setAttribute('width', String(iconSize));
+        rect.setAttribute('height', String(iconSize));
+        rect.setAttribute('rx', '4');
+        rect.setAttribute('fill', RESOURCE_COLORS[icon]);
+        rect.setAttribute('stroke', '#101820');
+        rect.setAttribute('stroke-width', '2');
+        g.appendChild(rect);
+      } else {
+        // Fallback when frame cannot be measured: original hardcoded position.
+        const rect = document.createElementNS(SVG_NS, 'rect');
+        rect.setAttribute('x', String(-half));
+        rect.setAttribute('y', String(-half));
+        rect.setAttribute('width', String(iconSize));
+        rect.setAttribute('height', String(iconSize));
+        rect.setAttribute('rx', '4');
+        rect.setAttribute('fill', RESOURCE_COLORS[icon]);
+        rect.setAttribute('stroke', '#101820');
+        rect.setAttribute('stroke-width', '2');
+        g.appendChild(rect);
+      }
       btn.appendChild(g);
     }
     const num = api.findNumberHost(btn);
@@ -683,9 +821,8 @@ export function installPlayPanels(api) {
       api.setUpgradeOpen(false);
       return;
     }
-    // One truth for both machine kinds: skill-owned state (_upgradeBySkill)
-    // and legacy isFactory fields, normalized by upgradeInfoFor. Reading the
-    // legacy fields directly here left skill machines showing no progress.
+    // One truth: skill-owned state (_upgradeBySkill), normalized by
+    // upgradeInfoFor. No skill -> info is null -> panel shows idle shell.
     const info = upgradeInfoFor(match, factory);
     const busy = !!(info && info.busy);
     const ready = !busy && !!(info && info.weaponId);
@@ -1019,8 +1156,10 @@ export function installPlayPanels(api) {
       api.setTspans(detailEl, [lore, line2]);
       api.applyTextColumn(detailEl, 'middle');
     }
-    const notice =
-      (api.state.craftRecipes[0] && api.state.craftRecipes[0]._status) || '';
+    // Status lives on the selected recipe's row now (see panels.js sync) —
+    // read it from there, not from row 0, or a failed buy on a later row
+    // would never surface (and a stale one on row 0 would linger).
+    const notice = recipe._status || '';
     api.syncCraftNotice(notice);
     api.syncRequestItems(recipe);
     api.syncIconCurrentSlot();

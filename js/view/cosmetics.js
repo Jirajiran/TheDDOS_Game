@@ -13,8 +13,8 @@ import {
   getWeaponCoreImage,
   preloadWeaponBtnArt,
 } from './weaponBtnArt.js';
-import { preloadBlockArt } from './blockArt.js';
-import { preloadVehicleArt } from './vehicleArt.js';
+import { loadBlockCatalog } from './blockArt.js';
+import { loadVehicleCatalog } from './vehicleArt.js';
 import { artPoolKeyWeapon, getGameplayArtPool } from './artPool.js';
 
 /** Same local frame as Unit_Template draw (SizeView is 64 wide). */
@@ -454,11 +454,14 @@ export function getShieldArt(shieldId) {
  * Build Path2D silhouettes once (BOOT / MATCH LOADING). Reused per-unit via show+pose.
  * Optional bitmapSrc entries get one Image each (never recreated on equip).
  */
-export function preloadEquipArtCache() {
-  // Vehicle / Block pivot art loads in parallel; weapons still gate the equip path cache.
-  preloadVehicleArt();
-  preloadBlockArt();
-  if (_pathCache) return preloadWeaponBtnArt(WEAPON_BTN_ART);
+export function preloadEquipArtCache(manifestWeaponIds) {
+  // Vehicle / Block catalogs fetch+parse in parallel (bitmaps stay lazy:
+  // match loading warms the manifest set, draws bake the rest on demand).
+  loadVehicleCatalog();
+  loadBlockCatalog();
+  if (_pathCache) {
+    return preloadWeaponBtnArt(WEAPON_BTN_ART, manifestWeaponIds);
+  }
   _pathCache = new Map();
   _imageCache = new Map();
 
@@ -494,7 +497,7 @@ export function preloadEquipArtCache() {
     _imageCache.set(src, img);
   }
 
-  return preloadWeaponBtnArt(WEAPON_BTN_ART);
+  return preloadWeaponBtnArt(WEAPON_BTN_ART, manifestWeaponIds);
 }
 
 export function getEquipPathCache() {

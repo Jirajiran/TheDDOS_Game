@@ -24,17 +24,48 @@ export function createPlayLoop(hub) {
     over16: 0,
     over32: 0,
     frames: 0,
+    // Display smoothing: sampled every frame, painted at most every 200ms
+    // with the interval average — repainting raw per-frame values at 60Hz
+    // made the numbers flicker too fast to read.
+    accUpdate: 0,
+    accDraw: 0,
+    accN: 0,
+    lastPaintAt: 0,
   };
 
-  function paintPerfDebug() {
+  function paintPerfDebug(force = false) {
     const el = document.getElementById('play-perf-debug');
     if (!el) return;
     el.hidden = !perf.show;
     if (!perf.show) return;
-    const frameMs = perf.updateMs + perf.drawMs;
-    el.textContent =
-      `frame ${frameMs.toFixed(2)} ms   update ${perf.updateMs.toFixed(2)}   draw ${perf.drawMs.toFixed(2)}\n` +
+    const now = performance.now();
+    if (!force && perf.lastPaintAt && now - perf.lastPaintAt < 200) return;
+    perf.lastPaintAt = now;
+    const n = Math.max(1, perf.accN);
+    const avgUpdate = perf.accN ? perf.accUpdate / n : perf.updateMs;
+    const avgDraw = perf.accN ? perf.accDraw / n : perf.drawMs;
+    perf.accUpdate = 0;
+    perf.accDraw = 0;
+    perf.accN = 0;
+    const frameMs = avgUpdate + avgDraw;
+    let text =
+      `frame ${frameMs.toFixed(2)} ms   update ${avgUpdate.toFixed(2)}   draw ${avgDraw.toFixed(2)}\n` +
       `worst ${perf.worst.toFixed(2)} ms   over16 ${perf.over16}   over32 ${perf.over32}   frames ${perf.frames}   F3 hide`;
+    // Per-subsystem sim breakdown (accumulated by timed() in tickMatch while
+    // the flag is on; consumed + reset here so each paint shows fresh ms).
+    const match = state.match;
+    const bd = match && match._perfBreakdown;
+    if (bd) {
+      const rows = Object.keys(bd)
+        .map((k) => ({ k, ms: bd[k].ms / Math.max(1, bd[k].n) }))
+        .sort((a, b) => b.ms - a.ms)
+        .slice(0, 6);
+      if (rows.length) {
+        text += '\n' + rows.map((r) => `${r.k} ${r.ms.toFixed(2)}`).join('  ');
+      }
+      match._perfBreakdown = null;
+    }
+    el.textContent = text;
   }
 
   function frame() {
@@ -146,15 +177,21 @@ export function createPlayLoop(hub) {
         panCamera(state.camera, 0, 0, match.world.worldW, match.world.worldH, cssW, cssH);
       } else {
         const player = getPlayerUnit(match);
+        // Anchor on the interpolated draw position when available so the
+        // camera glides with the drawn body instead of stepping with the sim.
         const anchorX = player
-          ? player.x
+          ? player._rInit
+            ? player._rx
+            : player.x
           : match.base
             ? match.base.x + match.base.w / 2
             : match.world.worldW / 2;
         const anchorY = player
-          ? player.y
+          ? player._rInit
+            ? player._ry
+            : player.y
           : match.base
-            ? match.base.y + match.base.h / 2
+            ? match.base.x + match.base.w / 2
             : match.world.worldH / 2;
         if (match.cameraSnapPending && player) {
           state.camera.lookX = anchorX;
@@ -199,7 +236,7 @@ export function createPlayLoop(hub) {
       if (!Number.isFinite(state.camera.x)) state.camera.x = 0;
       if (!Number.isFinite(state.camera.y)) state.camera.y = 0;
 
-      renderWorld(ctx, match.world, state.camera, match, dpr, cssW, cssH);
+      renderWorld(ctx, match.world, state.camera, match, dpr, cssW, cssH, opts.alpha);
       paintPerfDebug();
       return true;
     } catch (err) {
@@ -317,10 +354,12 @@ export function createPlayLoop(hub) {
     }
     state.lastTs = 0;
     state.frameAcc = 0;
-    // Fixed 30fps lock: simulation advances in exact 1/30s steps and the
-    // canvas draws at most once per rAF tick. On 60Hz+ (incl. headless
-    // rAF that runs uncapped) this halves update+draw work instead of
-    // letting the sim/render rate multiply with the display rate.
+    // Fixed 30fps lock for the SIMULATION only: it advances in exact 1/30s
+    // steps. Rendering runs on every rAF tick; renderWorld blends mover
+    // positions toward the latest sim state by `alpha` (fraction of the
+    // current step elapsed), so 60Hz+ displays show smooth motion instead
+    // of the old step-step-step judder. Draw cost stays the same per
+    // step-count budget — the sim never runs faster than 30Hz.
     const STEP_MS = 1000 / 30;
     const STEP_DT = STEP_MS / 1000;
     const MAX_STEPS = 3;
@@ -341,27 +380,33 @@ export function createPlayLoop(hub) {
       state.frameAcc += Math.min(250, ts - state.lastTs);
       state.lastTs = ts;
       let steps = Math.floor(state.frameAcc / STEP_MS);
-      if (steps < 1) {
-        state.rafId = requestAnimationFrame(tick);
-        return;
-      }
       if (steps > MAX_STEPS) steps = MAX_STEPS;
       state.frameAcc -= steps * STEP_MS;
       if (state.frameAcc >= STEP_MS) state.frameAcc = 0;
       const updateAt = performance.now();
-      try {
-        for (let i = 0; i < steps; i++) hub.updatePlaying(STEP_DT);
-      } catch (err) {
-        console.error('[TheDDOS] updatePlaying failed (loop kept alive)', err);
+      if (steps > 0) {
+        try {
+          for (let i = 0; i < steps; i++) hub.updatePlaying(STEP_DT);
+        } catch (err) {
+          console.error('[TheDDOS] updatePlaying failed (loop kept alive)', err);
+        }
       }
       perf.updateMs = performance.now() - updateAt;
+      perf.accUpdate += perf.updateMs;
+      // alpha: share of the *next* step already elapsed — the draw blends
+      // toward positions that are exactly this old, so motion lands on the
+      // current sim state as the step boundary is crossed.
+      const alpha = Math.min(1, Math.max(0, state.frameAcc / STEP_MS));
+      state._renderAlpha = alpha;
       const drawAt = performance.now();
       try {
-        drawPlaying({ dt: STEP_DT * steps });
+        drawPlaying({ dt: STEP_DT * Math.max(1, steps), alpha });
       } catch (err) {
         console.error('[TheDDOS] drawPlaying failed (loop kept alive)', err);
       }
       perf.drawMs = performance.now() - drawAt;
+      perf.accDraw += perf.drawMs;
+      perf.accN += 1;
       const frameMs = perf.updateMs + perf.drawMs;
       perf.frames += 1;
       if (frameMs > perf.worst) perf.worst = frameMs;
@@ -379,7 +424,9 @@ export function createPlayLoop(hub) {
       const playerUi = hub.playerUi;
       if (playerUi && playerUi.isChatOpen && playerUi.isChatOpen()) return;
       perf.show = !perf.show;
-      paintPerfDebug();
+      // Breakdown timing only runs while the HUD is up (zero cost otherwise).
+      if (state.match) state.match._perfBreakdownOn = perf.show;
+      paintPerfDebug(true);
     });
     window.addEventListener('resize', () => {
       if (

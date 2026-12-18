@@ -57,6 +57,9 @@ function lookupStateArt(state, artId) {
   for (const [k, v] of _stateArt) {
     if (k.indexOf(prefix) === 0) return v;
   }
+  // Lazy fallback: base not warmed by the match manifest — bake on demand.
+  // Callers already tolerate null (center-exit / no-art fallbacks).
+  ensureVehicleArt(base);
   return null;
 }
 /** @type {Promise<void>|null} */
@@ -359,7 +362,25 @@ async function rasterState(sourceDoc, defs, groupId) {
   return out;
 }
 
-export function preloadVehicleArt() {
+/**
+ * Lazy bake (Segment Q) — same split as blockArt: fetch/parse once
+ * (`loadVehicleDoc`), rasterize per base on demand. `preloadVehicleArt`
+ * with a manifest warms only the bases the match declares; omitted =
+ * bake every discovered base (editor browsing). Draw/sim lookups that
+ * miss kick `ensureVehicleArt` and fall back this frame (no seats →
+ * center-exit fallback in vehicle.js; see vehicleExitAnchor).
+ */
+let _doc = null;
+let _defsNode = null;
+const _pendingBake = new Map();
+const _missingBase = new Set();
+
+/** Fetch + parse the catalog only (no bitmaps) — cheap, always safe to kick early. */
+export function loadVehicleCatalog() {
+  return loadVehicleDoc();
+}
+
+function loadVehicleDoc() {
   if (_load) return _load;
   _load = (async () => {
     let text = '';
@@ -377,23 +398,69 @@ export function preloadVehicleArt() {
     const doc = new DOMParser().parseFromString(text, 'image/svg+xml');
     if (doc.querySelector('parsererror')) return;
     const defs = doc.querySelector('defs');
-    const defsNode = defs ? defs.cloneNode(true) : document.createElementNS(SVG_NS, 'defs');
+    _defsNode = defs ? defs.cloneNode(true) : document.createElementNS(SVG_NS, 'defs');
+    _doc = doc;
     // SVG-driven: SizeView+Art_1 Vehicle_<Name>_<State> groups (no MockUp).
     discoverArtGroups(doc, 'Vehicle_Catalog.svg');
-    const bases = listVehicleArtBases();
-    const states = VEHICLE_STATES;
-    for (let b = 0; b < bases.length; b++) {
-      const base = normalizeVehicleArtBase(bases[b]);
-      for (let i = 0; i < states.length; i++) {
-        const state = states[i];
-        const groupId = vehicleStateArtGroupId(base, state);
-        const art = await rasterState(doc, defsNode, groupId);
-        // Missing state group (MBT_70_Empty…) is fine — lookup falls back.
-        if (art) _stateArt.set(stateArtKey(base, state), art);
-      }
-    }
   })();
   return _load;
+}
+
+/** Bake all states of one base now (idempotent). */
+export async function bakeVehicleBase(baseRaw) {
+  const base = normalizeVehicleArtBase(baseRaw || '');
+  if (!base) return null;
+  if (_pendingBake.has(base)) return _pendingBake.get(base);
+  const p = (async () => {
+    await loadVehicleDoc();
+    if (!_doc || !_defsNode) return null;
+    if (_missingBase.has(base)) return null;
+    let any = false;
+    for (let i = 0; i < VEHICLE_STATES.length; i++) {
+      const state = VEHICLE_STATES[i];
+      const key = stateArtKey(base, state);
+      if (_stateArt.has(key)) { any = true; continue; }
+      const groupId = vehicleStateArtGroupId(base, state);
+      const art = await rasterState(_doc, _defsNode, groupId);
+      // Missing state group (MBT_70_Empty…) is fine — lookup falls back.
+      if (art) { _stateArt.set(key, art); any = true; }
+    }
+    if (!any) _missingBase.add(base);
+    return any ? base : null;
+  })().finally(() => _pendingBake.delete(base));
+  _pendingBake.set(base, p);
+  return p;
+}
+
+/** Fire-and-forget on-demand bake (draw/sim fallback). */
+export function ensureVehicleArt(artId) {
+  const base = normalizeVehicleArtBase(artId || '');
+  if (!base || _missingBase.has(base) || _pendingBake.has(base)) return;
+  // Already baked any state of this base? lookupStateArt covers it.
+  const prefix = base + '|';
+  for (const k of _stateArt.keys()) {
+    if (k.indexOf(prefix) === 0) return;
+  }
+  bakeVehicleBase(base).catch(() => {});
+}
+
+/**
+ * Load the catalog and bake at load time:
+ *  - manifestBases given (match load): warm ONLY those bases.
+ *  - omitted (editor/menu browsing): bake every discovered base, as before.
+ */
+export function preloadVehicleArt(manifestBases) {
+  return (async () => {
+    await loadVehicleDoc();
+    if (!_doc) return;
+    // Array (even empty) = exact warm set; only undefined means bake-all.
+    const bases = Array.isArray(manifestBases)
+      ? manifestBases.slice()
+      : listVehicleArtBases();
+    for (let i = 0; i < bases.length; i++) {
+      await bakeVehicleBase(bases[i]);
+    }
+  })();
 }
 
 export function isVehicleArtReady() {
@@ -477,6 +544,8 @@ export function drawVehicleArt(ctx, state, x, y, facingRad, zoom, color, opts) {
     opts && typeof opts.lightAlpha === 'number' ? opts.lightAlpha : 1;
   const drawSide = (side, mode, oy) => {
     if (!side || !side.img || !side.layout) return;
+    // Alpha 0 light = invisible by day; skip the hard-light composite entirely.
+    if (mode === 'hard-light' && !(lightAlpha > 0)) return;
     if (mode === 'hard-light') {
       ctx.globalCompositeOperation = 'hard-light';
       if (lightAlpha >= 0 && lightAlpha < 1) ctx.globalAlpha = lightAlpha;
